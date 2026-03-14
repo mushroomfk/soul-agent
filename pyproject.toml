@@ -1,7 +1,7 @@
 [project]
-name = "xhs-ops-bot"
+name = "soul-agent"
 version = "0.1.0"
-description = "小红书运营陪伴 Bot - 会像人一样成长的数字搭档"
+description = "会成长的 AI 灵魂体 — 有记忆、有情绪、会自主进化的 AI Agent 系统"
 requires-python = ">=3.11"
 dependencies = [
     "pydantic-ai",
