@@ -1,0 +1,16 @@
+[Unit]
+Description=XHS-Downloader API Server
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/xhs-downloader
+ExecStart=/opt/xhs-downloader/.venv/bin/python start_api.py
+Restart=on-failure
+RestartSec=5
+# 仅监听本地回环，无需对外暴露
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

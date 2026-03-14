@@ -1,0 +1,30 @@
+[project]
+name = "xhs-ops-bot"
+version = "0.1.0"
+description = "小红书运营陪伴 Bot - 会像人一样成长的数字搭档"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic-ai",
+    "browser-use==0.11.12",
+    "cdp-use>=1.4.4,<2.0",
+    "mem0ai",
+    "lark-oapi",
+    "python-dotenv",
+    "loguru",
+    "apscheduler",
+    "google-genai",
+    "openai",
+    "httpx",
+    "sentence-transformers",
+    "readability-lxml",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]

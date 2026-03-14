@@ -1,0 +1,40 @@
+[Unit]
+Description=XHS Ops Bot - 小红书运营陪伴 Bot
+After=network.target
+
+[Service]
+Type=notify
+User=ubuntu
+WorkingDirectory=/opt/Aibot
+
+# 启动前确保日志目录存在
+ExecStartPre=/bin/mkdir -p /opt/Aibot/logs
+ExecStart=/opt/Aibot/.venv/bin/python -m src.main
+
+# systemd 看门狗：120 秒内未收到 WATCHDOG=1 信号则自动重启
+WatchdogSec=120
+
+Restart=always
+RestartSec=10
+# 防止无限崩溃循环：10 分钟内最多重启 5 次
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# 日志输出到项目 logs 目录
+StandardOutput=append:/opt/Aibot/logs/bot.log
+StandardError=append:/opt/Aibot/logs/bot.log
+
+# 环境变量
+Environment=PYTHONUNBUFFERED=1
+# 强制 CPU 模式（服务器无 GPU，避免加载 2GB CUDA 库导致 OOM）
+Environment=CUDA_VISIBLE_DEVICES=
+# HuggingFace 中国镜像（首次加载模型时需要）
+Environment=HF_ENDPOINT=https://hf-mirror.com
+# browser-use 事件超时（云服务器资源有限，Chromium 启动需要更多时间）
+Environment=TIMEOUT_BrowserStartEvent=120
+Environment=TIMEOUT_BrowserLaunchEvent=120
+# Chromium 可执行文件路径（跳过搜索，加快启动）
+Environment=BROWSER_EXECUTABLE_PATH=/home/ubuntu/.cache/ms-playwright/chromium-1208/chrome-linux64/chrome
+
+[Install]
+WantedBy=multi-user.target
