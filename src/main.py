@@ -48,11 +48,14 @@ def _create_pipeline() -> ChatPipeline:
     registry.register(UserProfileProvider())
     # 7. 策略库（程序记忆，含反思引擎产出的洞察）
     registry.register(StrategiesProvider())
-    # 8. 技能系统（L0 索引始终注入，L1 按需加载）
+    # 8. 进化桥接（最近的进化成果和研究发现，让 Bot 感知自身成长）
+    from src.evolve.bridge import EvolutionBridgeProvider
+    registry.register(EvolutionBridgeProvider())
+    # 9. 技能系统（L0 索引始终注入，L1 按需加载）
     registry.register(SkillContextProvider(skill_registry))
-    # 9. 近期对话摘要（情景记忆）
+    # 10. 近期对话摘要（情景记忆）
     registry.register(EpisodicProvider())
-    # 10. 语义记忆（向量检索相关记忆）
+    # 11. 语义记忆（向量检索相关记忆）
     registry.register(SemanticProvider())
 
     async def build_context_hook(ctx):

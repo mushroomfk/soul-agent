@@ -167,6 +167,19 @@ async def proactive_think() -> None:
 请严格输出一段 JSON，不要其他文字：
 {"should_reach": true 或 false, "reason": "一句话说明为什么发或不发", "message": "若 true 则写要发送的正文，否则为空字符串"}"""
 
+    # 收集最近的进化成果和研究发现，让触达更有内容
+    evolve_info = ""
+    try:
+        from src.evolve.bridge import get_recent_evolution_summary, get_recent_research_summary
+        evolve_summary = get_recent_evolution_summary(hours=24, max_items=3)
+        research_summary = get_recent_research_summary(hours=48, max_items=3)
+        if evolve_summary:
+            evolve_info += f"\n## 你最近的成长\n{evolve_summary}"
+        if research_summary:
+            evolve_info += f"\n## 你最近的研究发现\n{research_summary}"
+    except Exception:
+        pass
+
     user_content = f"""## 当前时间与时段
 {time_ctx}
 
@@ -187,8 +200,9 @@ async def proactive_think() -> None:
 
 ## 近期对话摘要
 {recent_text}
+{evolve_info}
 
-你有什么真正想对用户说的吗？没有的话就 should_reach: false，有的话写下来。"""
+你有什么真正想对用户说的吗？可以是最近研究发现的有趣洞察、你自己的新认知，也可以是单纯的关心。没有的话就 should_reach: false，有的话写下来。"""
 
     try:
         from src.config import get_async_llm_client

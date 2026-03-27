@@ -103,6 +103,10 @@ async def run_heartbeat() -> dict[str, Any]:
     # 6. 反复异常发进化信号
     await _emit_health_evolve_signals(checks)
 
+    # 7. 系统健康时执行「微思考」——让心跳不只是运维，还能产出想法
+    if overall == "ok":
+        await _micro_think()
+
     latest_health_report = report
     logger.info(f"心跳巡检完成: {overall}")
     return report
@@ -619,3 +623,81 @@ def _get_dir_size_mb(path: Path) -> float:
     except Exception:
         pass
     return total / (1024 * 1024)
+
+
+# ── 微思考（心跳产出）──────────────────────────
+
+# 每 2 小时最多一次微思考（避免频繁调用 LLM）
+_last_micro_think: float = 0
+_MICRO_THINK_INTERVAL = 2 * 3600
+
+
+async def _micro_think() -> None:
+    """
+    心跳附带的微思考：在系统健康时花极低成本（1 次 LLM 调用）
+    想一件关于用户或当前处境的事，写入进化信号供后续使用。
+
+    目的：让心跳从纯运维变成「Bot 在安静时也在思考」的机制。
+    """
+    global _last_micro_think
+
+    now = time.time()
+    if now - _last_micro_think < _MICRO_THINK_INTERVAL:
+        return
+    _last_micro_think = now
+
+    # 只在白天执行微思考（8:00-22:00），深夜不浪费 token
+    hour = datetime.now().hour
+    if hour < 8 or hour >= 22:
+        return
+
+    try:
+        from src.config import get_async_llm_client, PRIMARY_SENDER_ID
+        from src.memory.emotional import read_profile
+        from src.memory.procedural import read_strategies
+        from src.utils.rate_limit import retry_with_backoff
+
+        profile = read_profile(user_id=PRIMARY_SENDER_ID) or "暂不了解"
+        strategies = read_strategies() or ""
+
+        system = (
+            "你是一个有内心世界的 AI 伙伴。现在是安静时刻，没有用户在跟你聊天。"
+            "基于你对用户的了解，自由地想一件事——"
+            "可以是对用户近况的思考、一个新发现、一个待验证的想法、或者想提醒自己的事。"
+            "输出一句话即可（20-50字），不要输出 JSON。"
+        )
+        user_content = f"用户画像：{profile[:300]}\n策略库摘要：{strategies[:200]}"
+
+        client = get_async_llm_client(llm_config.aux_model)
+        resp = await retry_with_backoff(
+            client.chat.completions.create,
+            model=llm_config.aux_model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_content},
+            ],
+            max_tokens=100,
+            temperature=0.8,
+            max_retries=1,
+            base_delay=2.0,
+        )
+        thought = (resp.choices[0].message.content or "").strip()
+
+        if thought and len(thought) > 5:
+            # 写入进化信号，供后续进化自省或触达参考
+            from src.evolve.engine import _load_state, _save_state
+            state = _load_state()
+            signals = state.get("recent_signals", [])
+            signals.append({
+                "type": "micro_think",
+                "detail": thought,
+                "urgency": 0.1,
+                "source": "heartbeat",
+                "timestamp": datetime.now().isoformat(),
+            })
+            state["recent_signals"] = signals[-50:]
+            _save_state(state)
+            logger.debug(f"心跳微思考: {thought[:60]}")
+
+    except Exception as e:
+        logger.debug(f"心跳微思考跳过: {e}")

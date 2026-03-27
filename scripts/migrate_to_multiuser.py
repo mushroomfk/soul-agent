@@ -4,7 +4,7 @@
 操作：
 1. memory/daily/*.md  → memory/users/{PRIMARY_SENDER_ID}/daily/*.md（复制）
 2. memory/MEMORY.md   → memory/users/{PRIMARY_SENDER_ID}/MEMORY.md（复制）
-3. 在主用户 MEMORY.md 中追加称呼偏好（请修改为你的称呼）
+3. 在主用户 MEMORY.md 中追加「称呼偏好：（请填写你的称呼）」
 
 注意：
 - 仅复制文件，不删除原始数据（旧路径保持兼容）
@@ -74,7 +74,7 @@ def migrate():
             else:
                 content += "\n\n## 用户画像\n- 称呼偏好：（请填写你的称呼）\n"
             target_memory.write_text(content, encoding="utf-8")
-            print("[称呼偏好] 已添加称呼偏好到主用户 MEMORY.md")
+            print("[称呼偏好] 已添加「称呼偏好：（请填写你的称呼）」到主用户 MEMORY.md")
         else:
             print("[称呼偏好] 已存在，跳过")
 

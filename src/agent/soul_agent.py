@@ -755,6 +755,23 @@ async def run_with_context(ctx: ChatContext) -> None:
         chat_type=getattr(ctx, "chat_type", "p2p"),
     )
 
+    # 工具使用驱动：注入到 system_prompt 末尾，让模型知道何时该主动调工具
+    _tool_strategy = """
+## 工具使用原则（你必须遵守）
+
+你拥有强大的工具集，**不要只靠自身知识回答**，遇到以下情况必须主动调用工具：
+
+1. **用户提到你不确定的事实/数据** → 调 search_web 查证，不要编造
+2. **用户聊到某个赛道/趋势/竞品** → 调 search_web 或 xhs_search 搜集数据再回答
+3. **用户分享了重要信息（偏好、目标、变化）** → 调 remember 主动记住
+4. **用户画像有过时信息** → 调 update_profile 更新
+5. **话题需要深度调研（超出几句话能解决的）** → 调 start_research 后台研究
+6. **不确定用户说过什么** → 宁可调 search_web 查，也不要瞎猜
+
+**禁止行为**：面对事实性问题时只靠记忆输出模糊回答。你有工具，用它。"""
+
+    ctx.system_prompt = (ctx.system_prompt or "") + "\n\n---\n" + _tool_strategy
+
     # 有图片时，追加工具提示，让 Agent 根据用户意图选择合适的图片工具
     user_msg = ctx.user_message
     if ctx.images:
@@ -847,7 +864,19 @@ async def run_with_context(ctx: ChatContext) -> None:
             agent, user_msg, deps, history, f"主模型连续 {max_attempts} 次畸形响应"
         )
 
-    ctx.reply = result.output
+    raw_reply = result.output or ""
+
+    # 过滤 <thinking> 标签泄露（部分模型会将思考过程原样输出）
+    raw_reply = re.sub(r"<thinking>.*?</thinking>", "", raw_reply, flags=re.DOTALL).strip()
+    # 兜底：过滤掉不完整的 <thinking> 开头（模型输出被截断的情况）
+    if raw_reply.startswith("<thinking>"):
+        raw_reply = re.sub(r"^<thinking>.*", "", raw_reply, flags=re.DOTALL).strip()
+
+    # 空回复兜底：模型返回空内容时给一个自然的默认回复
+    if not raw_reply:
+        raw_reply = "嗯…我刚才走神了🐶 你再说一遍？"
+
+    ctx.reply = raw_reply
 
     # 提取本轮使用的工具名称，供 after_chat 自省
     tools_used = set()

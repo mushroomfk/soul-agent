@@ -1,7 +1,7 @@
 """
 网页搜索能力
-优先使用 Tavily Search API（AI 摘要 + 结构化返回），
-备选：博查 (Bocha) Web Search API（国产，延迟低）。
+优先使用博查 (Bocha) Web Search API（稳定、延迟低），
+备选：Tavily Search API（AI 摘要 + 结构化返回，但配额易耗尽）。
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ _TIME_TO_TAVILY_DAYS: dict[str, int] = {
 _TIME_TO_BOCHA_FRESHNESS: dict[str, str] = {
     "week": "7d",
     "month": "30d",
-    "semiyear": "365d",  # 博查无半年选项，用年度近似
+    "semiyear": "365d",
     "year": "365d",
 }
 
@@ -42,7 +42,7 @@ async def web_search(
 ) -> str:
     """
     搜索网页，返回格式化的结果。
-    优先 Tavily Search API，失败则降级到博查 Web Search。
+    优先博查 Web Search API（稳定），失败则降级到 Tavily。
 
     Args:
         query: 搜索关键词
@@ -50,21 +50,21 @@ async def web_search(
         time_filter: 时间过滤 - week/month/semiyear/year
         site_filter: 站点过滤 - 限定搜索指定网站
     """
-    # 优先：Tavily Search API
-    tavily_key = os.getenv("TAVILY_API_KEY", "")
-    if tavily_key:
-        result = await _tavily_search(query, count, time_filter, site_filter, tavily_key)
-        if result:
-            return result
-
-    # 降级：博查 Web Search API
+    # 优先：博查 Web Search API（稳定可靠）
     bocha_key = os.getenv("BOCHA_API_KEY", "")
     if bocha_key:
         result = await _bocha_search(query, count, time_filter, site_filter, bocha_key)
         if result:
             return result
 
-    return f"搜索失败，未能获取「{query}」的结果。请检查 TAVILY_API_KEY 或 BOCHA_API_KEY 配置。"
+    # 降级：Tavily Search API
+    tavily_key = os.getenv("TAVILY_API_KEY", "")
+    if tavily_key:
+        result = await _tavily_search(query, count, time_filter, site_filter, tavily_key)
+        if result:
+            return result
+
+    return f"搜索失败，未能获取「{query}」的结果。请检查 BOCHA_API_KEY 或 TAVILY_API_KEY 配置。"
 
 
 async def _tavily_search(

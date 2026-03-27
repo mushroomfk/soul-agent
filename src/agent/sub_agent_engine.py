@@ -850,6 +850,19 @@ class SubAgentEngine:
                     report,
                     "green",
                 )
+
+            # 将研究摘要注入对话历史，让后续对话能衔接研究成果
+            if task.chat_id and report:
+                try:
+                    from src.agent.soul_agent import inject_outreach_message
+                    summary = report[:500] + ("…" if len(report) > 500 else "")
+                    inject_outreach_message(
+                        task.chat_id,
+                        f"[我刚完成了一个后台研究：{task.label}]\n{summary}",
+                    )
+                except Exception as e:
+                    logger.debug(f"研究摘要注入对话历史失败: {e}")
+
             logger.info(
                 f"SubAgent [{task.task_id}] 完成，报告长度: {len(report)}"
             )
