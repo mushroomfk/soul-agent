@@ -12,7 +12,8 @@ PROJECT_ROOT = Path(__file__).parent.parent
 MEMORY_DIR = PROJECT_ROOT / "memory"
 GROUPS_DIR = MEMORY_DIR / "groups"  # 群聊记忆根目录
 SOUL_DIR = PROJECT_ROOT / "soul"
-SKILLS_DIR = SOUL_DIR / "skills"
+AI_GENERATED_DIR = SOUL_DIR / "ai_generated"  # AI 生成内容（personality、skills、heartbeat）
+SKILLS_DIR = AI_GENERATED_DIR / "skills"
 
 # 加载 .env
 load_dotenv(PROJECT_ROOT / ".env")
@@ -210,7 +211,7 @@ def get_async_llm_client(model: str | None = None) -> "AsyncOpenAI":
 def load_soul_persona() -> str:
     """读取 Bot 人设提示词（persona.md 底座 + personality.md 自主性格）"""
     persona_path = SOUL_DIR / "persona.md"
-    personality_path = SOUL_DIR / "personality.md"
+    personality_path = AI_GENERATED_DIR / "personality.md"
     parts = []
     if persona_path.exists():
         parts.append(persona_path.read_text(encoding="utf-8").strip())
@@ -219,6 +220,9 @@ def load_soul_persona() -> str:
     # 合并自主形成的性格特质（若文件存在且有实质内容）
     if personality_path.exists():
         personality = personality_path.read_text(encoding="utf-8").strip()
+        # 移除 frontmatter 元数据（不注入对话 prompt）
+        from src.utils.frontmatter import strip_frontmatter
+        personality = strip_frontmatter(personality).strip()
         # 跳过只有标题、section 头和"暂无"占位的纯空模板
         import re as _re
         _stripped = _re.sub(r"#+ .+", "", personality)  # 移除所有 markdown 标题

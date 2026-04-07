@@ -2,7 +2,7 @@
 研究子 Agent（后台异步任务）
 借鉴 nanobot SubagentManager 设计。
 主 Agent 可以 spawn 一个研究任务，子 Agent 在后台自主搜索、抓取、分析，
-完成后将结果通过飞书主动推送给用户。
+完成后将结果通过飞书主动推送给用户，并存档原始材料到 memory/sources/。
 """
 
 from __future__ import annotations
@@ -10,10 +10,14 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, date
 from typing import Callable, Awaitable
 
+from src.config import MEMORY_DIR
 from src.utils.logger import logger
+
+# 原始研究材料存档目录
+SOURCES_DIR = MEMORY_DIR / "sources"
 
 
 @dataclass
@@ -93,6 +97,9 @@ class ResearchAgentManager:
 
             logger.info(f"研究子 Agent [{task.task_id}] 完成，结果长度: {len(result)}")
 
+            # 存档原始研究材料（不可变源，即使 AI 总结有误也可溯源）
+            self._archive_source(task, result)
+
             # 通过回调推送结果
             if self._result_callback and chat_id:
                 report = (
@@ -128,6 +135,33 @@ class ResearchAgentManager:
     def get_history(self) -> list[ResearchTask]:
         """获取任务历史"""
         return self._task_history[-20:]  # 保留最近 20 条
+
+    @staticmethod
+    def _archive_source(task: ResearchTask, result: str) -> None:
+        """
+        将原始研究材料存档到 memory/sources/（不可变）。
+        文件名格式：YYYY-MM-DD_{label}_{task_id}.md
+        含 frontmatter 元数据，便于后续 lint 审计和知识重建。
+        """
+        try:
+            from src.utils.frontmatter import build_frontmatter
+            from src.utils.safe_io import safe_write_text
+
+            SOURCES_DIR.mkdir(parents=True, exist_ok=True)
+            # 用安全文件名
+            safe_label = "".join(c if c.isalnum() or c in "-_" else "_" for c in task.label)[:40]
+            filename = f"{date.today().isoformat()}_{safe_label}_{task.task_id}.md"
+
+            header = build_frontmatter(
+                doc_type="research_source",
+                generator="research_agent",
+                extra={"topic": task.topic[:80], "task_id": task.task_id},
+            )
+            content = header + f"# {task.label}\n\n{result}\n"
+            safe_write_text(SOURCES_DIR / filename, content)
+            logger.debug(f"研究材料已存档: {filename}")
+        except Exception as e:
+            logger.warning(f"研究材料存档失败: {e}")
 
 
 # 全局单例

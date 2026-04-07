@@ -10,7 +10,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from src.config import SOUL_DIR, memory_config
+from src.config import AI_GENERATED_DIR, memory_config
 from src.utils.logger import logger
 
 from src.evolve.genes import record_event, load_recent_events
@@ -42,7 +42,7 @@ async def self_question() -> int:
     """
     # 读取当前人设和策略上下文
     personality_text = ""
-    personality_path = SOUL_DIR / "personality.md"
+    personality_path = AI_GENERATED_DIR / "personality.md"
     if personality_path.exists():
         personality_text = personality_path.read_text(encoding="utf-8")[:500]
 

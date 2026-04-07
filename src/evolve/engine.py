@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.config import llm_config, MEMORY_DIR, SOUL_DIR
+from src.config import llm_config, MEMORY_DIR, AI_GENERATED_DIR
 from src.memory.timeline import log_evolve, log_chat
 from src.mind.state import get_emotion, get_goals
 from src.utils.logger import logger
@@ -96,7 +96,7 @@ async def evolve_llm_call(
 # ── 状态管理 ──────────────────────────────────
 
 STATE_FILE = MEMORY_DIR / "evolution" / "state.json"
-PERSONALITY_FILE = SOUL_DIR / "personality.md"
+PERSONALITY_FILE = AI_GENERATED_DIR / "personality.md"
 MAX_RECENT_SIGNALS = 50
 MAX_TRAITS_PER_SECTION = 10
 
@@ -389,7 +389,7 @@ def _build_user_content(ctx: "ChatContext | None", recent_signals: list[dict]) -
 
         # 注入系统健康状态（心跳巡检产出）供自省参考
         try:
-            heartbeat_path = SOUL_DIR / "HEARTBEAT.md"
+            heartbeat_path = AI_GENERATED_DIR / "HEARTBEAT.md"
             if heartbeat_path.exists():
                 hb = heartbeat_path.read_text(encoding="utf-8")[:500]
                 parts.append(f"\n## 系统健康状态\n{hb}")
@@ -699,11 +699,12 @@ def _check_proactive_opportunity(recent_signals: list[dict]) -> bool:
 # ── personality.md 写入（沿用旧逻辑）──────────
 
 def _write_personality_trait(section: str, trait: str) -> None:
-    """将一条性格特质写入 soul/personality.md 的对应 section"""
+    """将一条性格特质写入 soul/ai_generated/personality.md 的对应 section"""
+    from src.utils.frontmatter import strip_frontmatter, inject_frontmatter
     PERSONALITY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
     if PERSONALITY_FILE.exists():
-        raw = PERSONALITY_FILE.read_text(encoding="utf-8")
+        raw = strip_frontmatter(PERSONALITY_FILE.read_text(encoding="utf-8"))
     else:
         raw = "# Bot 的自我认知配置\n\n## 说话风格\n\n## 喜好与偏好\n\n## 处事原则\n\n## 运营规则\n\n## 自定义提示\n"
 
@@ -738,7 +739,14 @@ def _write_personality_trait(section: str, trait: str) -> None:
     if not found:
         result.append(f"\n## {section}\n\n- {trait}\n")
 
-    safe_write_text(PERSONALITY_FILE, "".join(result))
+    # 重新注入 frontmatter
+    body = "".join(result)
+    content = inject_frontmatter(
+        body,
+        doc_type="personality",
+        generator="evolve_engine",
+    )
+    safe_write_text(PERSONALITY_FILE, content)
 
 
 def _handle_goal_update(desc: str, action: str) -> None:

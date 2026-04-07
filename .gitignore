@@ -1,19 +1,8 @@
-# 运行时数据（记忆文件由 Bot 动态生成）
-memory/daily/*.md
-memory/MEMORY.md
-memory/strategies.md
-memory/reflections/
-memory/mem0_data/
-memory/mind_state.json
-memory/timeline.json
-memory/archive/
-memory/chat_history/
-memory/users/
-memory/browser_sessions/
-memory/groups/
-memory/soul_config.json
-memory/soul_snapshots/
+# 运行时数据（记忆文件由 Bot 动态生成，整个目录忽略）
+memory/
 
+# Bot 自主生成的性格文件、技能、心跳报告
+soul/ai_generated/
 !memory/daily/.gitkeep
 
 # 输出文件（生成的图片等）
@@ -36,10 +25,16 @@ dist/
 # IDE
 .vscode/
 .idea/
-.cursor/
+# Cursor：仅跟踪 rules，其它本地状态仍忽略
+.cursor/*
+!.cursor/rules/
+!.cursor/rules/**
 
 # 运行时 PID 文件
 .bot.pid
+
+# 本地私有脚本（含 IP/密钥，勿提交）
+scripts/*.local.sh
 
 # OS
 .DS_Store

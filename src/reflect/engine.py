@@ -165,6 +165,13 @@ async def daily_reflect_all_users() -> None:
     except Exception as e:
         logger.warning(f"每日进化任务异常（不影响反思主流程）: {e}")
 
+    # 全局操作 4：重建知识索引（Wiki Index）
+    try:
+        from src.memory.wiki_index import rebuild_index
+        rebuild_index()
+    except Exception as e:
+        logger.warning(f"知识索引重建异常: {e}")
+
 
 # ──────────────────────────────────────────────
 # 周反思：每周日运行
@@ -287,6 +294,20 @@ async def weekly_reflect_all_users() -> None:
         await evolve_weekly()
     except Exception as e:
         logger.warning(f"每周进化任务异常（不影响反思主流程）: {e}")
+
+    # 全局操作 4：知识库健康检查（Wiki Lint，仅周反思触发）
+    try:
+        from src.reflect.lint import wiki_lint
+        await wiki_lint()
+    except Exception as e:
+        logger.warning(f"Wiki Lint 异常: {e}")
+
+    # 全局操作 5：重建知识索引（Wiki Index）
+    try:
+        from src.memory.wiki_index import rebuild_index
+        rebuild_index()
+    except Exception as e:
+        logger.warning(f"知识索引重建异常: {e}")
 
 
 # ──────────────────────────────────────────────
@@ -436,15 +457,27 @@ def _extract_and_save_weekly_strategies(reflection: str) -> None:
 def _save_reflection_note(
     content: str, d: date, reflect_type: str, *, user_id: str | None = None
 ) -> None:
-    """将反思结果保存为文件。多用户时文件名带 user_id 避免互相覆盖"""
+    """将反思结果保存为文件（含 frontmatter 元数据）"""
     reflect_dir = memory_config.daily_dir.parent / "reflections"
     reflect_dir.mkdir(parents=True, exist_ok=True)
-    # 文件名：2026-02-13_ou_xxx_daily.md（带用户标识）
     uid_part = f"_{user_id}" if user_id else ""
     filename = f"{d.isoformat()}{uid_part}_{reflect_type}.md"
     path = reflect_dir / filename
+
+    # 注入 frontmatter：标注来源和类型，便于后续 lint 审计
+    from src.utils.frontmatter import inject_frontmatter
+    sources = []
+    if user_id:
+        sources.append(f"memory/users/{user_id}/daily/{d.isoformat()}.md")
+    content_with_meta = inject_frontmatter(
+        content,
+        doc_type="reflection",
+        generator="reflect_engine",
+        sources=sources or None,
+        extra={"reflect_type": reflect_type},
+    )
     from src.utils.safe_io import safe_write_text
-    safe_write_text(path, content)
+    safe_write_text(path, content_with_meta)
     logger.debug(f"反思笔记已保存: {path}")
 
 
@@ -508,15 +541,19 @@ PERSONALITY_REVIEW_SYSTEM = """你是 Bot 的自我审视意识，负责整理 p
 
 async def _weekly_personality_review() -> None:
     """周度审视 personality.md，精简冗余条目"""
-    from src.config import SOUL_DIR
+    from src.config import AI_GENERATED_DIR
 
-    personality_path = SOUL_DIR / "personality.md"
+    personality_path = AI_GENERATED_DIR / "personality.md"
     if not personality_path.exists():
         return
 
     raw = personality_path.read_text(encoding="utf-8").strip()
     if not raw or len(raw) < 100:
         return
+
+    # 移除 frontmatter 再交给 LLM 整理（防止 LLM 把元数据当内容）
+    from src.utils.frontmatter import strip_frontmatter
+    raw = strip_frontmatter(raw).strip()
 
     # 条目太少不需要整理（少于 8 条 bullet）
     bullet_count = raw.count("\n- ")
@@ -541,8 +578,16 @@ async def _weekly_personality_review() -> None:
         logger.warning(f"整理后条目({new_bullet_count})比原来({bullet_count})还多，跳过")
         return
 
+    # 注入 frontmatter 标注生成来源
+    from src.utils.frontmatter import inject_frontmatter
+    result_with_meta = inject_frontmatter(
+        result.strip() + "\n",
+        doc_type="personality",
+        generator="reflect_engine",
+        extra={"review_type": "weekly_cleanup"},
+    )
     from src.utils.safe_io import safe_write_text
-    safe_write_text(personality_path, result.strip() + "\n")
+    safe_write_text(personality_path, result_with_meta)
     logger.info(f"周度规则整理完成: {bullet_count} → {new_bullet_count} 条")
     from src.memory.timeline import log_evolve
     log_evolve("review", f"周度规则整理: {bullet_count}→{new_bullet_count} 条", "weekly_reflect")

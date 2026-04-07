@@ -18,13 +18,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from src.config import MEMORY_DIR, SOUL_DIR, llm_config
+from src.config import MEMORY_DIR, SOUL_DIR, AI_GENERATED_DIR, llm_config
 from src.utils.logger import logger
 from src.utils.safe_io import safe_write_json, safe_write_text
 
 # ── 常量 ──────────────────────────────────────
 
-HEARTBEAT_MD_PATH = SOUL_DIR / "HEARTBEAT.md"
+HEARTBEAT_MD_PATH = AI_GENERATED_DIR / "HEARTBEAT.md"
 HEARTBEAT_HISTORY_DIR = MEMORY_DIR / "heartbeat"
 MAX_HEARTBEAT_FILES = 48  # 24 小时 × 每 30 分钟 = 48 个历史文件
 
@@ -210,7 +210,7 @@ def _check_memory_integrity() -> dict[str, Any]:
     ]
     # Markdown 文件列表
     md_files = [
-        SOUL_DIR / "personality.md",
+        AI_GENERATED_DIR / "personality.md",
         SOUL_DIR / "persona.md",
     ]
 
