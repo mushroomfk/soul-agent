@@ -1,15 +1,25 @@
 # Soul Agent
 
-> 不只是聊天机器人，而是一个有记忆、有情绪、会自主进化的 AI 灵魂体。
+> 一个面向真实消息流的 AI 灵魂体，支持飞书 + 微信双通道、四类记忆、Dreaming 融合和自主进化。
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/Framework-Pydantic_AI-green" alt="Pydantic AI">
-  <img src="https://img.shields.io/badge/Channel-Feishu-blue?logo=bytedance&logoColor=white" alt="Feishu">
+  <img src="https://img.shields.io/badge/Channel-Feishu-0A66FF?logo=bytedance&logoColor=white" alt="Feishu">
+  <img src="https://img.shields.io/badge/Channel-Weixin-07C160" alt="Weixin">
+  <img src="https://img.shields.io/badge/Memory-Multi--Layer-orange" alt="Memory">
   <img src="https://img.shields.io/badge/License-MIT-yellow" alt="MIT License">
 </p>
 
-Soul Agent 是一个基于灵魂引擎架构的 AI Agent 系统。它不只是一个响应式的聊天机器人，而是具备**完整心智循环**的 AI 灵魂体——每条消息都经历「感知 → 思考 → 表达 → 感受」的完整过程，拥有四类仿生记忆、自主进化能力、四阶段成长系统和 12+ 模型协同调度。
+Soul Agent 是一个面向长期陪伴和真实运营场景的 AI Agent 系统。它不是单轮问答工具，而是一个具备**完整心智循环**的 AI 灵魂体: 每条消息都会经历「感知 → 思考 → 表达 → 感受」，并在过程中调用四类记忆、心智状态、自主进化和分层模型调度。
+
+当前版本已经落地：
+
+- 飞书 + 微信双通道并行运行，支持多微信账号隔离接入
+- 微信新账号扫码绑定 `/wx-bind`，并支持图片收发、输入态与引用识别
+- 原始消息异步落库到 SQLite，便于检索、审计和后续 UI 接入
+- Dreaming 融合层把 daily / semantic memory 转成可控的长期洞察
+- 12+ 模型按职责分层调度，429 自动降级，RPM 池彼此隔离
 
 默认场景为**小红书运营陪伴**，但通过修改 `soul/persona.md` 可以变成任何领域的 AI 陪伴体。
 
@@ -19,19 +29,19 @@ Soul Agent 是一个基于灵魂引擎架构的 AI Agent 系统。它不只是�
 
 🧠 **灵魂三层架构** — 内核（不变）/ 人格（慢变）/ 策略（快变）三层分离，像人一样有底线、有性格、有策略
 
-🧬 **四类仿生记忆** — 语义 / 情景 / 情感 / 程序记忆，越聊越懂你，过期记忆自动沉淀为永久知识
+🧬 **四类仿生记忆 + Dreaming** — 语义 / 情景 / 情感 / 程序记忆协同工作，夜间可融合出长期洞察再受控回流
 
 🔄 **自主进化** — 对话后自省、日反思贝叶斯更新、周反思结构审视，不需要你调参，Bot 自己成长
 
-🎭 **心智循环** — 每条消息经历感知→内心独白→回复→情绪更新，支持 6+ 心理模式即时切换
+🎭 **心智循环** — 每条消息经历感知 → 内心独白 → 回复 → 情绪更新，支持 6+ 心理模式即时切换
 
 🤖 **12+ 模型协同** — 按职责分层调度 12+ 个模型，429 自动降级，RPM 池隔离互不干扰
 
-🌐 **浏览器自动化** — Playwright 模拟真人操作，支持人工辅助扫码登录，会话持久化
+📨 **双通道真实消息流** — 飞书 WebSocket + 微信登录态复用，支持多账号、输入态、引用识别和主动路由
+
+🗃️ **原始消息留痕** — 入站消息与 Bot 出站回复统一异步写入 SQLite，敏感字段自动脱敏
 
 👥 **多用户独立画像** — 每人独立记忆与画像，共享 Bot 成长，互不干扰
-
-💬 **飞书原生集成** — WebSocket 长连接，无需域名、公网 IP 或 Nginx
 
 ---
 
@@ -65,6 +75,7 @@ Soul Agent 是一个基于灵魂引擎架构的 AI Agent 系统。它不只是�
 flowchart TB
     subgraph input [消息输入]
         Feishu[飞书 WebSocket]
+        Weixin[微信长轮询]
     end
 
     subgraph pipeline [消息管道 Pipeline]
@@ -101,6 +112,7 @@ flowchart TB
     end
 
     Feishu --> pipeline
+    Weixin --> pipeline
     pipeline --> soul
     pipeline --> memory
     AfterChat --> evolve
@@ -111,7 +123,7 @@ flowchart TB
 | 层级 | 变化速度 | 存储位置 | 说明 |
 |------|----------|----------|------|
 | **内核层（冻结）** | 不变 | `soul/persona.md` + `soul/baselines.md` | 身份、价值底线、结构约束 |
-| **人格层（慢变）** | 日/周 | `memory/soul_config.json` + `soul/personality.md` | 情绪定义、模式行为、独白风格、性格特质 |
+| **人格层（慢变）** | 日/周 | `memory/soul_config.json` + `soul/ai_generated/personality.md` | 情绪定义、模式行为、独白风格、性格特质 |
 | **策略层（快变）** | 每轮对话 | `memory/mind_state.json` + `memory/strategies.md` | 运行时情绪、当前模式、目标、运营策略 |
 
 ### 心智循环
@@ -187,6 +199,7 @@ flowchart TB
 | 能力 | 说明 |
 |------|------|
 | **智能对话** | 基于 Pydantic AI 的核心 Agent，支持多轮工具调用 |
+| **微信通道** | 复用 OpenClaw 登录态，支持多账号、输入态、图片收发、引用识别与扫码绑定 |
 | **图片分析** | 发送封面图获得专业评分，发送数据截图获得指标解读 |
 | **图片生成** | 根据描述生成参考图，支持以图生图风格转换 |
 | **视频理解** | 分析视频内容，自动压缩后送入多模态模型 |
@@ -194,6 +207,7 @@ flowchart TB
 | **小红书提取** | 发送链接自动提取标题、正文、互动数据（基于 XHS-Downloader） |
 | **网络搜索** | Tavily 主力 + 博查降级，实时搜索网络信息 |
 | **深度调研** | 后台异步调研，完成后飞书卡片推送研究报告 |
+| **原始消息库** | 入站/出站消息异步写入 SQLite，后续可按会话、用户、方向检索 |
 
 ### 定时任务
 
@@ -249,6 +263,18 @@ OPENAI_BASE_URL=https://api.qnaigc.com/v1
 FEISHU_APP_ID=cli_xxx
 FEISHU_APP_SECRET=xxx
 
+# 通道开关（默认仅飞书；双通道用 feishu,weixin）
+BOT_CHANNELS=feishu
+
+# 微信（可选，复用 OpenClaw 登录态）
+WEIXIN_STATE_DIR=~/.openclaw
+WEIXIN_ACCOUNT_IDS=
+WEIXIN_ACCOUNT_ID=
+WEIXIN_BASE_URL=
+
+# 主控身份（绑定新微信等高权限命令仅允许这些 sender_id 的私聊触发）
+PRIMARY_SENDER_ID=
+
 # 网络搜索（至少配一个）
 TAVILY_API_KEY=
 BOCHA_API_KEY=
@@ -265,7 +291,39 @@ BOCHA_API_KEY=
 4. **订阅事件**：事件与回调 → 事件订阅 → 添加 `im.message.receive_v1`
 5. **发布应用**：版本管理与发布 → 创建版本 → 申请发布
 
-### 5. 启动
+### 5. （可选）接入微信通道（OpenClaw）
+
+如果你要同时启用微信：
+
+1. 安装并登录 OpenClaw 微信连接器：
+
+```bash
+npx -y @tencent-weixin/openclaw-weixin-cli@latest install
+```
+
+2. 在 `.env` 中开启双通道：
+
+```ini
+BOT_CHANNELS=feishu,weixin
+```
+
+3. 多账号场景建议直接配置：
+
+```ini
+WEIXIN_ACCOUNT_IDS=账号A,账号B,账号C
+```
+
+4. 如果你需要在运行中的 Bot 上新增微信入口，可在主控私聊中发送：
+
+```text
+/wx-bind
+```
+
+Bot 会返回二维码并在扫码成功后自动写入 OpenClaw 状态目录，随后尝试热加载新账号。
+
+详细能力和边界见 [docs/weixin_channel_notes.md](docs/weixin_channel_notes.md)。
+
+### 6. 启动
 
 **前台运行**
 
@@ -383,7 +441,7 @@ Soul Agent 的灵魂由 `soul/persona.md` 定义。修改它，你就能打造�
 | 对话历史 | 每会话独立 | `memory/chat_history/{chat_id}.json` |
 | 运营策略库 | 全局共享 | `memory/strategies.md` |
 | 目标系统 | 全局共享 | `memory/mind_state.json` |
-| 人设 / 性格 | 全局共享 | `soul/persona.md` + `soul/personality.md` |
+| 人设 / 性格 | 全局共享 | `soul/persona.md` + `soul/ai_generated/personality.md` |
 | 灵魂结构 | 全局共享 | `memory/soul_config.json` |
 | 成长阶段 | 全局共享 | 统计所有用户的对话轮次和里程碑 |
 
@@ -391,7 +449,7 @@ Soul Agent 的灵魂由 `soul/persona.md` 定义。修改它，你就能打造�
 
 ## 云端部署
 
-Bot 使用飞书 WebSocket 长连接（出站），**不需要域名、公网端口、HTTPS 或 Nginx**。
+Bot 默认使用飞书 WebSocket 长连接（出站），**不需要域名、公网端口、HTTPS 或 Nginx**。如果启用微信，则额外复用 OpenClaw 微信登录态，不需要再单独搭建回调服务。
 
 ### 服务器要求
 
@@ -451,13 +509,18 @@ soul-agent/
 │   │   ├── web_search.py     # 网络搜索（Tavily + 博查）
 │   │   └── web_fetch.py      # 网页内容提取
 │   ├── channels/
-│   │   └── feishu.py         # 飞书通道（WebSocket 长连接）
+│   │   ├── feishu.py         # 飞书通道（WebSocket 长连接）
+│   │   ├── weixin.py         # 微信通道（OpenClaw 登录态复用）
+│   │   ├── weixin_binding.py # 微信扫码绑定与热加载
+│   │   └── group_filter.py   # 群消息过滤与上下文缓存
 │   ├── memory/
 │   │   ├── semantic.py       # 语义记忆（Mem0 + ChromaDB）
 │   │   ├── episodic.py       # 情景记忆（每日 Markdown）
 │   │   ├── emotional.py      # 情感记忆（用户画像）
 │   │   ├── procedural.py     # 程序记忆（运营策略库）
 │   │   ├── consolidation.py  # 记忆沉淀引擎
+│   │   ├── raw_messages.py   # 原始消息落库（SQLite + 脱敏）
+│   │   ├── dreaming.py       # Dreaming 记忆融合层
 │   │   └── context_provider.py # Context Provider 基类与注册
 │   ├── mind/
 │   │   ├── soul_config.py    # 灵魂结构配置（可进化）
@@ -494,9 +557,10 @@ soul-agent/
 │       └── safe_io.py        # 原子写入
 ├── soul/
 │   ├── persona.md            # Bot 人设定义（冻结层）
-│   ├── personality.md        # Bot 自主性格（自动维护）
 │   ├── baselines.md          # 灵魂底线约束（冻结层）
-│   └── skills/               # 技能定义
+│   └── ai_generated/         # AI 自主生成内容
+│       ├── personality.md    # Bot 自主性格（自动维护）
+│       └── skills/           # 自动生成的技能
 ├── deploy/
 │   ├── sync.sh               # 本地 → 服务器同步
 │   ├── setup.sh              # 服务器一键初始化
@@ -539,7 +603,7 @@ rm -rf memory/users/          # 清空所有用户记忆
 rm -rf memory/mem0_data/      # 清空语义记忆
 rm -f memory/mind_state.json  # 重置心智状态
 rm -f memory/soul_config.json # 重置灵魂结构
-rm -f soul/personality.md     # 重置自主性格
+rm -f soul/ai_generated/personality.md  # 重置自主性格
 ./start.sh restart
 ```
 
