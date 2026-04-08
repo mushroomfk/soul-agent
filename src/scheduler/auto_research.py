@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from src.config import llm_config, PRIMARY_SENDER_ID
+from src.config import llm_config
 from src.utils.logger import logger
 
 # 每天最多自动研究次数
@@ -69,12 +69,17 @@ async def auto_research_think() -> None:
     # 前置检查：需要 chat_id 来推送结果
     from src.scheduler import proactive as _proactive
     chat_id = _proactive._default_chat_id
+    from src.config import PRIMARY_SENDER_ID
+    from src.mind.state import get_outreach_sender_id
+    target_sender_id = (
+        (_proactive._default_sender_id or get_outreach_sender_id() or PRIMARY_SENDER_ID).strip()
+    )
     if not chat_id:
         logger.info("自主研究跳过：未设置推送目标 chat_id")
         return
 
     # 收集上下文，帮助 LLM 选择有价值的研究主题
-    context = await _build_topic_context()
+    context = await _build_topic_context(target_sender_id)
 
     # LLM 决策：是否需要研究 + 选题
     decision = await _llm_decide_topic(context)
@@ -97,7 +102,7 @@ async def auto_research_think() -> None:
             topic=topic,
             label=f"自主研究: {topic[:20]}",
             chat_id=chat_id,
-            sender_id=PRIMARY_SENDER_ID,
+            sender_id=target_sender_id,
             task_category=category,
             deadline_minutes=AUTO_RESEARCH_DURATION_MINUTES,
         )
@@ -156,8 +161,12 @@ def _collect_knowledge_gaps() -> str:
     return "\n".join(lines[:10]) if lines else ""
 
 
-async def _build_topic_context() -> str:
+async def _build_topic_context(sender_id: str) -> str:
     """收集选题所需的上下文：目标 + 用户画像 + 策略库 + 近期对话摘要 + 知识盲区"""
+    sid = (sender_id or "").strip()
+    if not sid:
+        return "暂无上下文信息"
+
     parts: list[str] = []
 
     try:
@@ -170,7 +179,7 @@ async def _build_topic_context() -> str:
 
     try:
         from src.memory.emotional import read_profile
-        profile = read_profile(user_id=PRIMARY_SENDER_ID) or ""
+        profile = read_profile(user_id=sid) or ""
         if profile:
             parts.append(f"## 用户画像\n{profile[:400]}")
     except Exception:
@@ -186,7 +195,7 @@ async def _build_topic_context() -> str:
 
     try:
         from src.memory.episodic import get_recent_notes, get_or_create_digest
-        recent = get_recent_notes(days=3, user_id=PRIMARY_SENDER_ID)
+        recent = get_recent_notes(days=3, user_id=sid)
         today = date.today()
         recent_lines: list[str] = []
         for d, c in recent:
@@ -194,7 +203,7 @@ async def _build_topic_context() -> str:
                 text = c[-1000:] if len(c) > 1000 else c
                 recent_lines.append(f"【今日】{text}")
             else:
-                digest = await get_or_create_digest(d, user_id=PRIMARY_SENDER_ID)
+                digest = await get_or_create_digest(d, user_id=sid)
                 if digest:
                     delta = (today - d).days
                     recent_lines.append(f"【{delta}天前】{digest}")

@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 from src.config import llm_config, memory_config, list_user_ids
 from src.memory.episodic import get_recent_notes
+from src.memory.dreaming import get_recent_dream_summary
 from src.memory.procedural import read_strategies, update_strategy
 from src.memory.emotional import read_profile, update_profile
 from src.growth.stage import detect_stage, get_current_stage_label
@@ -87,6 +88,7 @@ async def daily_reflect(user_id: str | None = None) -> str | None:
     # 收集上下文
     stage_label = get_current_stage_label()
     profile = read_profile(user_id=user_id)
+    dream_summary = get_recent_dream_summary(user_id or "", days=3, max_chars=900) if user_id else ""
 
     # 获取近期活跃规律摘要（时间线数据）
     from src.memory.timeline import get_activity_summary
@@ -96,6 +98,7 @@ async def daily_reflect(user_id: str | None = None) -> str | None:
         f"今天日期: {today_date.isoformat()}\n"
         f"用户当前成长阶段: {stage_label}\n\n"
         f"--- 用户画像 ---\n{profile[:1500] if profile else '暂无'}\n\n"
+        + (f"--- 最近夜间梦境线索 ---\n{dream_summary}\n\n" if dream_summary else "")
         + (f"--- 今日活跃规律 ---\n{activity}\n\n" if activity else "")
         + f"--- 今日对话摘要 ---\n{today_content}"
     )
@@ -225,6 +228,7 @@ async def weekly_reflect(user_id: str | None = None) -> str | None:
 
     stage_label = get_current_stage_label()
     strategies = read_strategies()
+    dream_summary = get_recent_dream_summary(user_id or "", days=7, max_chars=1200) if user_id else ""
 
     notes_text = ""
     for d, content in notes:
@@ -238,6 +242,7 @@ async def weekly_reflect(user_id: str | None = None) -> str | None:
         f"本周日期范围: {(date.today() - timedelta(days=6)).isoformat()} ~ {date.today().isoformat()}\n"
         f"用户当前成长阶段: {stage_label}\n\n"
         + (f"--- 本周活跃规律 ---\n{activity}\n\n" if activity else "")
+        + (f"--- 最近夜间梦境线索 ---\n{dream_summary}\n\n" if dream_summary else "")
         + f"--- 现有策略库 ---\n{strategies[:2000] if strategies else '暂无'}\n\n"
         f"--- 本周日反思 ---\n{weekly_reflections[:4000] if weekly_reflections else '暂无'}\n\n"
         f"--- 本周对话摘要 ---\n{notes_text[:6000]}"

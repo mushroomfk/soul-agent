@@ -436,8 +436,12 @@ async def _send_escalation_report(
 ) -> None:
     """修不好了，发详细诊断报告给管理员"""
     try:
+        from src.config import PRIMARY_SENDER_ID
+        from src.mind.state import get_outreach_chat_id
         from src.scheduler.proactive import _bot_ref, _default_chat_id
-        if not _bot_ref or not _default_chat_id:
+
+        report_chat_id = get_outreach_chat_id(PRIMARY_SENDER_ID) or _default_chat_id
+        if not _bot_ref or not report_chat_id:
             logger.warning("无法发送上报：未设置飞书推送目标")
             return
 
@@ -474,7 +478,7 @@ async def _send_escalation_report(
         )
 
         await _bot_ref.send_card(
-            _default_chat_id,
+            report_chat_id,
             title="Bot 自修复失败 - 需要你来处理",
             content=content,
             color="red",
@@ -488,8 +492,12 @@ async def _send_escalation_report(
 async def _send_recovery_notification(check_name: str) -> None:
     """问题恢复后通知管理员"""
     try:
+        from src.config import PRIMARY_SENDER_ID
+        from src.mind.state import get_outreach_chat_id
         from src.scheduler.proactive import _bot_ref, _default_chat_id
-        if not _bot_ref or not _default_chat_id:
+
+        report_chat_id = get_outreach_chat_id(PRIMARY_SENDER_ID) or _default_chat_id
+        if not _bot_ref or not report_chat_id:
             return
 
         content = (
@@ -499,7 +507,7 @@ async def _send_recovery_notification(check_name: str) -> None:
         )
 
         await _bot_ref.send_card(
-            _default_chat_id,
+            report_chat_id,
             title="问题已恢复",
             content=content,
             color="green",

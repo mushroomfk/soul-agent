@@ -653,11 +653,16 @@ async def _micro_think() -> None:
 
     try:
         from src.config import get_async_llm_client, PRIMARY_SENDER_ID
+        from src.mind.state import get_outreach_sender_id
+        from src.scheduler import proactive as _proactive
         from src.memory.emotional import read_profile
         from src.memory.procedural import read_strategies
         from src.utils.rate_limit import retry_with_backoff
 
-        profile = read_profile(user_id=PRIMARY_SENDER_ID) or "暂不了解"
+        target_sender_id = (
+            (_proactive._default_sender_id or get_outreach_sender_id() or PRIMARY_SENDER_ID).strip()
+        )
+        profile = read_profile(user_id=target_sender_id) or "暂不了解"
         strategies = read_strategies() or ""
 
         system = (

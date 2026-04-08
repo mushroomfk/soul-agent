@@ -1,9 +1,9 @@
 # 运行时数据（记忆文件由 Bot 动态生成，整个目录忽略）
-memory/
+/memory/
 
 # Bot 自主生成的性格文件、技能、心跳报告
 soul/ai_generated/
-!memory/daily/.gitkeep
+!/memory/daily/.gitkeep
 
 # 输出文件（生成的图片等）
 output/

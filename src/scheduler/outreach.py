@@ -9,11 +9,19 @@ import json
 from datetime import date, datetime, timedelta
 
 from src.config import llm_config
-from src.mind.state import get_emotion, get_mode, get_outreach, record_outreach
+from src.mind.state import (
+    get_emotion,
+    get_mode,
+    get_outreach,
+    get_outreach_sender_id,
+    get_outreach_target,
+    record_outreach,
+)
 from src.mind.goals import get_goals_for_prompt
 from src.mind.time_awareness import format_time_context
 from src.memory.emotional import read_profile
 from src.memory.episodic import get_recent_notes, get_or_create_digest
+from src.memory.dreaming import get_recent_dream_summary
 from src.memory.procedural import read_strategies
 from src.utils.logger import logger
 
@@ -25,9 +33,10 @@ MIN_INTERVAL_HOURS = 2
 RECENT_CONVERSATION_MINUTES = 30
 
 
-def _get_last_conversation_at() -> datetime | None:
+def _get_last_conversation_at(sender_id: str | None = None) -> datetime | None:
     """获取上次用户对话时间，用于 30 分钟内不打扰判断"""
-    o = get_outreach()
+    sid = (sender_id or "").strip()
+    o = get_outreach_target(sid) if sid else get_outreach()
     raw = o.get("last_conversation_at") or ""
     if not raw:
         return None
@@ -37,14 +46,15 @@ def _get_last_conversation_at() -> datetime | None:
         return None
 
 
-def _cooldown_ok() -> tuple[bool, str]:
+def _cooldown_ok(sender_id: str | None = None) -> tuple[bool, str]:
     """
     检查是否通过冷却：今日次数、距上次触达间隔、用户是否刚聊过。
     返回 (是否通过, 原因说明)。
     """
     now = datetime.now()
     today = date.today().isoformat()
-    o = get_outreach()
+    sid = (sender_id or "").strip()
+    o = get_outreach_target(sid) if sid else get_outreach()
 
     # 跨天重置今日计数
     count_today = o.get("count_today", 0) if o.get("date") == today else 0
@@ -60,7 +70,7 @@ def _cooldown_ok() -> tuple[bool, str]:
         except Exception:
             pass
 
-    last_conv = _get_last_conversation_at()
+    last_conv = _get_last_conversation_at(sid or None)
     if last_conv:
         delta_min = (now - last_conv).total_seconds() / 60
         if delta_min < RECENT_CONVERSATION_MINUTES:
@@ -72,18 +82,23 @@ def _cooldown_ok() -> tuple[bool, str]:
 async def proactive_think() -> None:
     """
     定期执行：收集上下文 -> LLM 决策是否触达 -> 冷却检查 -> 发送并记录。
-    依赖 proactive 模块的 _bot_ref 与 _default_chat_id（首次用户消息时自动捕获）。
+    依赖 proactive 模块的 _bot_ref / _default_chat_id / _default_sender_id
+    （首次用户消息时自动捕获）。
     """
     # 必须通过模块访问，而非 from import（变量会被 set_bot_ref 重新赋值）
     from src.scheduler import proactive as _proactive
+    from src.config import PRIMARY_SENDER_ID
     _bot_ref = _proactive._bot_ref
     _default_chat_id = _proactive._default_chat_id
+    target_sender_id = (
+        (_proactive._default_sender_id or get_outreach_sender_id() or PRIMARY_SENDER_ID).strip()
+    )
 
     if not _bot_ref or not _default_chat_id:
         logger.info("自主触达跳过：未设置 Bot 引用或推送目标 chat_id")
         return
 
-    ok, reason = _cooldown_ok()
+    ok, reason = _cooldown_ok(target_sender_id)
     if not ok:
         logger.info(f"自主触达跳过（冷却）: {reason}")
         return
@@ -91,13 +106,17 @@ async def proactive_think() -> None:
     # 收集上下文
     time_ctx = format_time_context()
     goals = get_goals_for_prompt()
-    from src.config import PRIMARY_SENDER_ID
-    profile = read_profile(user_id=PRIMARY_SENDER_ID) or "暂不了解"
+    profile = read_profile(user_id=target_sender_id) or "暂不了解"
     strategies = read_strategies() or ""
+    dream_summary = get_recent_dream_summary(
+        target_sender_id,
+        days=3,
+        max_chars=900,
+    ) if target_sender_id else ""
     emotion = get_emotion()
     mode = get_mode()
     # 近 4 天对话：今天取尾部 2000 字（最新内容），历史天用摘要
-    recent = get_recent_notes(days=4, user_id=PRIMARY_SENDER_ID)
+    recent = get_recent_notes(days=4, user_id=target_sender_id)
     today = date.today()
     day_labels = {
         today: "今日对话",
@@ -114,13 +133,13 @@ async def proactive_think() -> None:
             recent_lines.append(f"【{label}】{text}")
         else:
             # 历史天：用摘要（比截断原始片段信息密度高得多）
-            digest = await get_or_create_digest(d, user_id=PRIMARY_SENDER_ID)
+            digest = await get_or_create_digest(d, user_id=target_sender_id)
             if digest:
                 recent_lines.append(f"【{label}】{digest}")
     recent_text = "\n".join(recent_lines) if recent_lines else "无近期对话"
 
     # 用户上次对话距今多久（帮助 LLM 判断沉默时长）
-    last_conv = _get_last_conversation_at()
+    last_conv = _get_last_conversation_at(target_sender_id)
     if last_conv:
         delta = datetime.now() - last_conv
         hours = delta.total_seconds() / 3600
@@ -195,6 +214,9 @@ async def proactive_think() -> None:
 ## 策略库（摘要）
 {strategies[:300] if strategies else "暂无"}
 
+## 最近夜间梦境线索
+{dream_summary or "暂无"}
+
 ## 当前情绪与模式
 主情绪: {emotion.get("primary", "curious")}  模式: {mode.get("current", "exploratory")}
 
@@ -237,12 +259,12 @@ async def proactive_think() -> None:
             return
 
         # 再次检查冷却（避免并发下重复发）
-        ok2, _ = _cooldown_ok()
+        ok2, _ = _cooldown_ok(target_sender_id)
         if not ok2:
             return
 
         await _bot_ref.send_text(_default_chat_id, message)
-        record_outreach()
+        record_outreach(sender_id=target_sender_id or None)
         # 注入对话历史，让用户回复时 bot 能衔接上下文
         from src.agent.soul_agent import inject_outreach_message
         inject_outreach_message(_default_chat_id, message)

@@ -1,6 +1,6 @@
-# 记忆方案核查报告
+# 记忆与消息存储核查报告
 
-本文档对当前「情景记忆 + 对话历史 + 主动推送」相关实现做完整核查，便于你逐项确认。
+本文档对当前「情景记忆 + 对话历史 + 原始消息存储 + 主动推送」相关实现做完整核查，便于你逐项确认。
 
 ---
 
@@ -27,6 +27,10 @@ Pipeline.run(sender_id, chat_id, user_message, ...)
             └─► after_chat_write_episodic: append_note(用户: msg[:300] | 助手: reply[:200], user_id=sender_id)
                     → 写入 memory/users/{sender_id}/daily/YYYY-MM-DD.md
 ```
+
+**原始消息旁路**  
+飞书 / 微信通道会在消息进入 `Pipeline.run(...)` 前先调用 `store_raw_message(...)`，把入站消息异步写入 `memory/raw_messages/messages.sqlite3`。  
+Bot 出站回复也会在各通道的 `send_*` 方法里调用同一个入口，按 `direction=incoming/outgoing` 统一落库，供后续查询或 UI 展示使用。
 
 **主动推送（定时）**  
 `outreach.proactive_think()` 使用 `get_recent_notes(4, user_id=PRIMARY_SENDER_ID)` + 今天尾部 2000 字 + 历史天 `get_or_create_digest()`，拼成「近期对话摘要」给 LLM 决策是否触达。

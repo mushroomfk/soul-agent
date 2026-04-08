@@ -100,6 +100,52 @@ class FeishuConfig:
     app_secret: str = os.getenv("FEISHU_APP_SECRET", "")
 
 
+class ChannelConfig:
+    """通道开关配置（逗号分隔）"""
+    channels: str = os.getenv("BOT_CHANNELS", "feishu")
+
+    @property
+    def enabled_channels(self) -> list[str]:
+        names: list[str] = []
+        for raw in self.channels.split(","):
+            name = raw.strip().lower()
+            if name and name not in names:
+                names.append(name)
+        return names or ["feishu"]
+
+
+class WeixinConfig:
+    """微信通道配置（复用 OpenClaw 微信登录态）"""
+    # OpenClaw 状态目录，默认 ~/.openclaw
+    state_dir: Path = Path(
+        os.getenv("WEIXIN_STATE_DIR", str(Path.home() / ".openclaw"))
+    ).expanduser()
+    # 多账号（逗号分隔）；配置后优先生效
+    account_ids: str = os.getenv("WEIXIN_ACCOUNT_IDS", "").strip()
+    # 指定账号 ID（不填则取 accounts.json 第一个）
+    account_id: str = os.getenv("WEIXIN_ACCOUNT_ID", "").strip()
+    # 覆盖接口地址（不填则用账号文件中的 baseUrl）
+    base_url: str = os.getenv("WEIXIN_BASE_URL", "").strip()
+    # getupdates 长轮询超时（毫秒）
+    poll_timeout_ms: int = int(os.getenv("WEIXIN_POLL_TIMEOUT_MS", "35000"))
+    # 普通 API 超时（毫秒）
+    api_timeout_ms: int = int(os.getenv("WEIXIN_API_TIMEOUT_MS", "15000"))
+    # 收消息去重窗口
+    dedupe_size: int = int(os.getenv("WEIXIN_DEDUPE_SIZE", "500"))
+
+    @property
+    def configured_account_ids(self) -> list[str]:
+        ids: list[str] = []
+        if self.account_ids:
+            for raw in self.account_ids.split(","):
+                v = raw.strip()
+                if v and v not in ids:
+                    ids.append(v)
+        if self.account_id and self.account_id not in ids:
+            ids.append(self.account_id)
+        return ids
+
+
 class BrowserConfig:
     """浏览器配置（参考 OpenClaw 的 profile 管理）"""
     chrome_debug_port: int = int(os.getenv("CHROME_DEBUG_PORT", "9222"))
@@ -134,10 +180,77 @@ class MemoryConfig:
     users_dir: Path = MEMORY_DIR / "users"
 
 
+class DreamingConfig:
+    """Dreaming 接入配置"""
+    enabled: bool = os.getenv("DREAMING_ENABLED", "true").lower() == "true"
+    root_dir: Path = Path(
+        os.getenv("DREAMING_ROOT", str(MEMORY_DIR / "dreaming"))
+    ).expanduser()
+    model: str = os.getenv("DREAMING_MODEL", "").strip()
+    timezone: str = os.getenv("DREAMING_TIMEZONE", "Asia/Shanghai").strip()
+    live_query_cooldown_seconds: int = int(os.getenv("DREAMING_QUERY_COOLDOWN_SECONDS", "300"))
+    promote_limit: int = int(os.getenv("DREAMING_PROMOTE_LIMIT", "10"))
+    source_window_days: int = int(os.getenv("DREAMING_SOURCE_WINDOW_DAYS", "45"))
+    active_user_lookback_days: int = int(os.getenv("DREAMING_ACTIVE_USER_LOOKBACK_DAYS", "14"))
+    report_retention_days: int = int(os.getenv("DREAMING_REPORT_RETENTION_DAYS", "45"))
+    nightly_max_users_per_run: int = int(os.getenv("DREAMING_NIGHTLY_MAX_USERS_PER_RUN", "0"))
+    foreground_quiet_seconds: int = int(os.getenv("DREAMING_FOREGROUND_QUIET_SECONDS", "120"))
+    nightly_max_runtime_seconds: int = int(os.getenv("DREAMING_NIGHTLY_MAX_RUNTIME_SECONDS", "1200"))
+    nightly_inter_user_delay_seconds: float = float(
+        os.getenv("DREAMING_NIGHTLY_INTER_USER_DELAY_SECONDS", "0.5")
+    )
+    nightly_fairness_skip_bonus: int = int(
+        os.getenv("DREAMING_NIGHTLY_FAIRNESS_SKIP_BONUS", "120")
+    )
+    nightly_fairness_max_bonus: int = int(
+        os.getenv("DREAMING_NIGHTLY_FAIRNESS_MAX_BONUS", "480")
+    )
+    summary_max_chars: int = int(os.getenv("DREAMING_SUMMARY_MAX_CHARS", "1200"))
+    summary_llm_enabled: bool = os.getenv(
+        "DREAMING_SUMMARY_LLM_ENABLED", "true"
+    ).lower() == "true"
+    summary_model: str = os.getenv("DREAMING_SUMMARY_MODEL", "").strip()
+    merge_enabled: bool = os.getenv("DREAMING_MERGE_ENABLED", "true").lower() == "true"
+    merge_model: str = os.getenv("DREAMING_MERGE_MODEL", "").strip()
+    merge_max_candidates: int = int(os.getenv("DREAMING_MERGE_MAX_CANDIDATES", "3"))
+    merge_confidence_threshold: float = float(
+        os.getenv("DREAMING_MERGE_CONFIDENCE_THRESHOLD", "0.75")
+    )
+    merge_importance_threshold: float = float(
+        os.getenv("DREAMING_MERGE_IMPORTANCE_THRESHOLD", "0.6")
+    )
+    merge_repeat_min_observed_days: int = int(
+        os.getenv("DREAMING_MERGE_REPEAT_MIN_OBSERVED_DAYS", "2")
+    )
+    merge_repeat_confidence_threshold: float = float(
+        os.getenv("DREAMING_MERGE_REPEAT_CONFIDENCE_THRESHOLD", "0.55")
+    )
+    merge_queue_max_items: int = int(os.getenv("DREAMING_MERGE_QUEUE_MAX_ITEMS", "200"))
+
+
 # 主用户 sender_id，用于迁移兼容：Mem0 中沿用旧 user_id
 PRIMARY_SENDER_ID: str = os.getenv(
     "PRIMARY_SENDER_ID", ""
 )
+PRIMARY_SENDER_IDS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        sender_id
+        for sender_id in (
+            [
+                item.strip()
+                for item in os.getenv("PRIMARY_SENDER_IDS", "").split(",")
+                if item.strip()
+            ]
+            + ([PRIMARY_SENDER_ID] if PRIMARY_SENDER_ID.strip() else [])
+        )
+        if sender_id
+    )
+)
+
+
+def is_primary_sender_id(sender_id: str) -> bool:
+    """是否属于主控身份（支持多通道 sender_id 白名单）"""
+    return (sender_id or "").strip() in PRIMARY_SENDER_IDS
 
 
 def get_user_dir(sender_id: str) -> Path:
@@ -152,7 +265,7 @@ def get_mem0_user_id(sender_id: str) -> str:
     将 sender_id 映射为 Mem0 的 user_id。
     主用户沿用旧的 "default_user" 以兼容已有 Mem0 数据，其他用户直接用 sender_id。
     """
-    if sender_id == PRIMARY_SENDER_ID:
+    if is_primary_sender_id(sender_id):
         return MemoryConfig.user_id  # "default_user"
     return sender_id
 
@@ -182,8 +295,11 @@ def list_group_ids() -> list[str]:
 # 全局配置实例
 llm_config = LLMConfig()
 feishu_config = FeishuConfig()
+channel_config = ChannelConfig()
+weixin_config = WeixinConfig()
 browser_config = BrowserConfig()
 memory_config = MemoryConfig()
+dreaming_config = DreamingConfig()
 
 
 # ──────────────────────────────────────────────

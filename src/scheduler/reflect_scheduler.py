@@ -82,6 +82,16 @@ async def _run_consolidation() -> None:
         logger.error(f"记忆沉淀异常: {e}")
 
 
+async def _run_dreaming() -> None:
+    """Dreaming：按用户执行 REM/deep 夜间巩固"""
+    logger.info("⏰ 定时任务触发：Dreaming 夜间巩固")
+    try:
+        from src.memory.dreaming import run_dreaming_all_users
+        await run_dreaming_all_users()
+    except Exception as e:
+        logger.error(f"Dreaming 异常: {e}")
+
+
 async def _run_proactive_evolve() -> None:
     """主动进化循环：检查未处理的进化机会"""
     logger.info("⏰ 定时任务触发：主动进化循环")
@@ -165,6 +175,15 @@ def start_scheduler() -> AsyncIOScheduler:
     )
 
     _scheduler.add_job(
+        _run_dreaming,
+        CronTrigger(hour=0, minute=10),
+        id="dreaming",
+        name="Dreaming 夜间巩固",
+        replace_existing=True,
+        misfire_grace_time=43200,
+    )
+
+    _scheduler.add_job(
         _run_mem0_health_check,
         CronTrigger(day_of_week="sun", hour=23, minute=55),
         id="mem0_health_check",
@@ -235,7 +254,7 @@ def start_scheduler() -> AsyncIOScheduler:
     logger.info(
         "定时调度器已启动 — "
         "早问候: 工作日 9:00 | 日反思: 每天 23:30 | "
-        "记忆沉淀: 每天 23:35 | 周反思: 周日 23:50 | "
+        "记忆沉淀: 每天 23:35 | Dreaming: 每天 00:10 | 周反思: 周日 23:50 | "
         "Mem0检查: 周日 23:55 | 周报推送: 周一 9:30 | "
         "自主触达: 8-22点每小时 | 主动进化: 每天 14:15 | "
         "自主研究: 每天 01:00 | 心跳巡检: 每 30 分钟"

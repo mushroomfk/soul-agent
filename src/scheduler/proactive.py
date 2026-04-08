@@ -17,37 +17,69 @@ from src.memory.episodic import get_recent_notes
 from src.mind.time_awareness import format_time_context
 from src.utils.logger import logger
 
-# 用于存储飞书 Bot 实例引用和用户 chat_id
+# 用于存储通道 Bot 实例引用和默认推送目标（按 sender_id + chat_id）
 _bot_ref = None
 _default_chat_id: str = ""
+_default_sender_id: str = ""
 
 
-def set_bot_ref(bot, chat_id: str = "") -> None:
-    """设置飞书 Bot 引用和默认推送目标。启动时从 mind_state 恢复持久化的 chat_id。"""
-    global _bot_ref, _default_chat_id
+def _restore_default_target() -> tuple[str, str]:
+    """从持久化状态恢复默认目标，返回 (sender_id, chat_id)。"""
+    from src.mind.state import get_outreach_chat_id, get_outreach_sender_id
+
+    sender_id = get_outreach_sender_id().strip()
+    if sender_id:
+        chat_id = get_outreach_chat_id(sender_id).strip()
+        if chat_id:
+            return sender_id, chat_id
+    chat_id = get_outreach_chat_id().strip()
+    return sender_id, chat_id
+
+
+def set_bot_ref(bot, chat_id: str = "", sender_id: str = "") -> None:
+    """设置通道 Bot 引用和默认推送目标。启动时从 mind_state 恢复持久化目标。"""
+    global _bot_ref, _default_chat_id, _default_sender_id
     _bot_ref = bot
-    _default_chat_id = chat_id or _default_chat_id
-    # Bot 重启后从持久化恢复 chat_id，无需等用户先发消息
+    if sender_id and sender_id.strip():
+        _default_sender_id = sender_id.strip()
+    if chat_id and chat_id.strip():
+        _default_chat_id = chat_id.strip()
+
+    # Bot 重启后从持久化恢复目标，无需等用户先发消息
     if not _default_chat_id:
-        from src.mind.state import get_outreach_chat_id
-        persisted = get_outreach_chat_id()
-        if persisted:
-            _default_chat_id = persisted
-            logger.info(f"已从持久化恢复主动推送目标 chat_id: {persisted[:20]}...")
+        persisted_sender, persisted_chat = _restore_default_target()
+        if persisted_chat:
+            _default_sender_id = persisted_sender or _default_sender_id
+            _default_chat_id = persisted_chat
+            logger.info(
+                "已从持久化恢复主动推送目标: "
+                f"sender={(_default_sender_id or 'unknown')[:20]}... "
+                f"chat={_default_chat_id[:20]}..."
+            )
 
 
-def set_default_chat_id(chat_id: str) -> None:
-    """收到用户消息时由 main 调用，捕获推送目标并持久化到 mind_state.json"""
-    global _default_chat_id
-    if not chat_id or not chat_id.strip():
+def set_default_chat_id(chat_id: str, sender_id: str = "") -> None:
+    """收到用户消息时由 main 调用，捕获推送目标并持久化到 mind_state.json。"""
+    global _default_chat_id, _default_sender_id
+    cid = (chat_id or "").strip()
+    sid = (sender_id or "").strip()
+    if not cid:
         return
+
     from src.mind.state import set_outreach_chat_id
-    set_outreach_chat_id(chat_id)
-    if not _default_chat_id:
-        _default_chat_id = chat_id
-        logger.info(f"已捕获主动推送目标 chat_id: {chat_id[:20]}...")
-    else:
-        _default_chat_id = chat_id
+    set_outreach_chat_id(cid, sender_id=sid or None)
+
+    first_capture = not _default_chat_id
+    _default_chat_id = cid
+    if sid:
+        _default_sender_id = sid
+
+    if first_capture:
+        logger.info(
+            "已捕获主动推送目标: "
+            f"sender={(_default_sender_id or 'unknown')[:20]}... "
+            f"chat={_default_chat_id[:20]}..."
+        )
 
 
 async def daily_greeting() -> None:
@@ -61,18 +93,19 @@ async def daily_greeting() -> None:
 
     try:
         from src.config import get_async_llm_client, PRIMARY_SENDER_ID
-        from src.mind.state import get_outreach
+        from src.mind.state import get_outreach, get_outreach_target, get_outreach_sender_id
         from src.utils.rate_limit import retry_with_backoff
 
+        target_sender_id = (_default_sender_id or get_outreach_sender_id() or PRIMARY_SENDER_ID).strip()
         client = get_async_llm_client(llm_config.mem0_model)
 
         # 收集上下文
         stage = get_current_stage_label()
-        profile = read_profile(user_id=PRIMARY_SENDER_ID)
+        profile = read_profile(user_id=target_sender_id)
         time_ctx = format_time_context()
 
         # 近期对话：取 4 天（今天+近 3 天），按日期标签格式化
-        recent = get_recent_notes(days=4, user_id=PRIMARY_SENDER_ID)
+        recent = get_recent_notes(days=4, user_id=target_sender_id)
         today = date.today()
         day_labels = {
             today: "今天",
@@ -87,7 +120,7 @@ async def daily_greeting() -> None:
         recent_text = "\n".join(recent_lines) if recent_lines else "近期无对话记录"
 
         # 上次对话沉默时长
-        outreach = get_outreach()
+        outreach = get_outreach_target(target_sender_id) if target_sender_id else get_outreach()
         raw_last = outreach.get("last_conversation_at") or ""
         if raw_last:
             try:
@@ -144,7 +177,7 @@ async def daily_greeting() -> None:
         if greeting.strip():
             await _bot_ref.send_text(_default_chat_id, greeting.strip())
             from src.mind.state import record_outreach
-            record_outreach()
+            record_outreach(sender_id=target_sender_id or None)
             # 注入对话历史，让用户回复时 bot 能衔接上下文
             from src.agent.soul_agent import inject_outreach_message
             inject_outreach_message(_default_chat_id, greeting.strip())

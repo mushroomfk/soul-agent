@@ -1,6 +1,7 @@
 """
 入口文件
-启动飞书 Bot，通过 Hook Pipeline 连接四层记忆、成长阶段系统、Reflect 反思引擎与信息采集能力。
+启动多通道 Bot（飞书 + 微信可并行），通过 Hook Pipeline 连接四层记忆、
+成长阶段系统、Reflect 反思引擎与信息采集能力。
 """
 
 import asyncio
@@ -9,6 +10,14 @@ from src.agent.soul_agent import run_with_context
 from src.agent.research_agent import research_manager
 from src.scheduler.delayed_task import delayed_task_manager
 from src.channels.feishu import FeishuBot
+from src.channels.weixin import WeixinBot
+from src.channels.weixin_binding import (
+    AccountBoundResult,
+    configure_weixin_binding,
+    is_weixin_bind_command,
+    maybe_handle_weixin_bind_command,
+)
+from src.config import PRIMARY_SENDER_IDS, channel_config, weixin_config
 from src.memory.context_provider import ContextRegistry
 from src.memory.episodic import EpisodicProvider, append_note
 from src.memory.emotional import UserProfileProvider, try_extract_milestone_from_reply, append_milestone
@@ -26,6 +35,17 @@ from src.scheduler.reflect_scheduler import start_scheduler, stop_scheduler
 from src.pipeline import ChatPipeline
 from src.utils.logger import logger
 from src.utils.rate_limit import message_limiter
+
+
+def _normalize_command_text(content: str) -> str:
+    return " ".join((content or "").strip().lower().split()).strip("。！!，,；;")
+
+
+def _is_unknown_slash_command(content: str) -> bool:
+    normalized = _normalize_command_text(content)
+    if not normalized.startswith("/"):
+        return False
+    return not is_weixin_bind_command(normalized)
 
 
 def _create_pipeline() -> ChatPipeline:
@@ -121,6 +141,89 @@ def get_pipeline() -> ChatPipeline:
     return _pipeline
 
 
+class MultiChannelBot:
+    """
+    通道路由发送器：
+    - 被动消息：各通道各自处理回包；
+    - 主动消息（定时推送、研究报告、登录截图）：按 chat_id 路由到对应通道。
+    """
+
+    def __init__(self):
+        self._bots: dict[str, object] = {}
+        self._chat_to_channel: dict[str, str] = {}
+        self._fallback_channel: str | None = None
+
+    def register(self, channel: str, bot: object):
+        self._bots[channel] = bot
+        if self._fallback_channel is None:
+            self._fallback_channel = channel
+
+    def bind_chat(self, chat_id: str, channel: str):
+        if chat_id and channel in self._bots:
+            self._chat_to_channel[chat_id] = channel
+
+    def _infer_channel(self, chat_id: str) -> str | None:
+        if not chat_id:
+            return None
+        # 微信多账号 chat_id: wx:<account_id>:<user_id>
+        if chat_id.startswith("wx:"):
+            parts = chat_id.split(":", 2)
+            if len(parts) == 3:
+                key = f"weixin:{parts[1]}"
+                if key in self._bots:
+                    return key
+        # 微信 user_id 形如 xxx@im.wechat（兼容旧 chat_id）
+        if chat_id.endswith("@im.wechat"):
+            candidates = [
+                key for key in self._bots.keys()
+                if key.startswith("weixin:") or key == "weixin"
+            ]
+            if len(candidates) == 1:
+                return candidates[0]
+            if len(candidates) > 1:
+                logger.warning(
+                    f"微信 chat_id 未带账号前缀且存在多账号，无法自动路由: {chat_id}"
+                )
+                return None
+        # 飞书 open_id/chat_id 常见前缀
+        if (chat_id.startswith("ou_") or chat_id.startswith("oc_")) and "feishu" in self._bots:
+            return "feishu"
+        return None
+
+    def _pick_bot(self, chat_id: str):
+        channel = self._chat_to_channel.get(chat_id) or self._infer_channel(chat_id) or self._fallback_channel
+        if not channel:
+            return None
+        return self._bots.get(channel)
+
+    async def send_text(self, chat_id: str, text: str):
+        bot = self._pick_bot(chat_id)
+        if not bot:
+            logger.warning(f"主动发送失败：未找到可用通道 chat_id={chat_id}")
+            return
+        await bot.send_text(chat_id, text)
+
+    async def send_image(self, chat_id: str, image_base64: str):
+        bot = self._pick_bot(chat_id)
+        if not bot:
+            logger.warning(f"主动发图失败：未找到可用通道 chat_id={chat_id}")
+            return
+        if hasattr(bot, "send_image"):
+            await bot.send_image(chat_id, image_base64)
+        else:
+            await bot.send_text(chat_id, "（当前通道暂不支持发图）")
+
+    async def send_card(self, chat_id: str, title: str, content: str, color: str = "blue"):
+        bot = self._pick_bot(chat_id)
+        if not bot:
+            logger.warning(f"主动发卡片失败：未找到可用通道 chat_id={chat_id}")
+            return
+        if hasattr(bot, "send_card"):
+            await bot.send_card(chat_id, title=title, content=content, color=color)
+        else:
+            await bot.send_text(chat_id, f"【{title}】\n\n{content}")
+
+
 async def handle_message(
     sender_id: str,
     chat_id: str,
@@ -141,7 +244,26 @@ async def handle_message(
     # 群消息不捕获，避免主动推送发到群里
     if chat_type == "p2p":
         from src.scheduler.proactive import set_default_chat_id
-        set_default_chat_id(chat_id)
+        set_default_chat_id(chat_id, sender_id=sender_id)
+
+    command_result = await maybe_handle_weixin_bind_command(
+        sender_id=sender_id,
+        chat_id=chat_id,
+        content=content,
+        chat_type=chat_type,
+    )
+    if command_result is not None:
+        return command_result
+
+    if _is_unknown_slash_command(content):
+        return {
+            "text": (
+                "未识别命令。\n"
+                "当前可用命令：`/wx-bind`、`/weixin-bind`、`/wx-login`。\n"
+                "如果你只是想正常聊天，不要以 `/` 开头。"
+            ),
+            "images": [],
+        }
 
     # 速率限制：每分钟最多 15 条消息
     if not message_limiter.is_allowed(sender_id):
@@ -161,7 +283,7 @@ async def handle_message(
         )
         # 记录本次对话时间，供自主触达「30 分钟内不打扰」判断
         from src.mind.state import set_last_conversation_at
-        set_last_conversation_at()
+        set_last_conversation_at(sender_id=sender_id, chat_id=chat_id)
         return reply
     except Exception as e:
         logger.error(f"Pipeline 处理异常: {e}")
@@ -204,59 +326,175 @@ async def main():
         asyncio.create_task(watchdog_loop(50))
         logger.info("systemd watchdog 已启动（每 50 秒心跳，WatchdogSec=120s）")
 
-    bot = FeishuBot()
-    bot.on_message(handle_message)
+    enabled_channels = channel_config.enabled_channels
+    logger.info(f"已启用通道: {', '.join(enabled_channels)}")
 
-    # 设置研究子 Agent 的回调：完成后通过飞书卡片推送结果
+    router_bot = MultiChannelBot()
+    channel_bots: dict[str, object] = {}
+    start_tasks: dict[str, asyncio.Task] = {}
+
+    def _start_channel_task(channel_name: str, bot: object) -> None:
+        task = asyncio.create_task(bot.start(), name=f"channel-{channel_name}")
+        start_tasks[channel_name] = task
+
+        def _on_done(done_task: asyncio.Task, name: str = channel_name):
+            if done_task.cancelled():
+                return
+            try:
+                done_task.result()
+            except Exception as e:
+                logger.error(f"{name} 通道任务异常退出: {e}")
+
+        task.add_done_callback(_on_done)
+
+    if "feishu" in enabled_channels:
+        feishu_bot = FeishuBot()
+        router_bot.register("feishu", feishu_bot)
+        channel_bots["feishu"] = feishu_bot
+
+    if "weixin" in enabled_channels:
+        configured = weixin_config.configured_account_ids
+        auto_discovered = WeixinBot.discover_account_ids(weixin_config.state_dir)
+        account_ids = configured or auto_discovered
+
+        if not account_ids:
+            # 兜底：保留旧行为，WeixinBot 内部再尝试加载默认账号并给出错误日志
+            weixin_bot = WeixinBot()
+            router_bot.register("weixin", weixin_bot)
+            channel_bots["weixin"] = weixin_bot
+        else:
+            for aid in account_ids:
+                channel_key = f"weixin:{aid}"
+                weixin_bot = WeixinBot(account_id=aid)
+                router_bot.register(channel_key, weixin_bot)
+                channel_bots[channel_key] = weixin_bot
+            logger.info(f"微信通道账号数: {len(account_ids)} ({', '.join(account_ids)})")
+
+    if not channel_bots:
+        logger.error("未启用任何通道，请检查 BOT_CHANNELS 配置（例如 feishu,weixin）")
+        sd_notify("STOPPING=1")
+        stop_scheduler()
+        return
+
+    def make_handler(channel_name: str):
+        async def _handler(
+            sender_id: str,
+            chat_id: str,
+            content: str,
+            msg_type: str,
+            images: list[str],
+            videos: list[str],
+            chat_type: str,
+        ) -> dict:
+            router_bot.bind_chat(chat_id, channel_name)
+            return await handle_message(
+                sender_id=sender_id,
+                chat_id=chat_id,
+                content=content,
+                msg_type=msg_type,
+                images=images,
+                videos=videos,
+                chat_type=chat_type,
+            )
+
+        return _handler
+
+    for channel_name, bot in channel_bots.items():
+        bot.on_message(make_handler(channel_name))
+        logger.info(f"{channel_name} 通道已就绪")
+
+    async def ensure_weixin_account_online(account_id: str) -> AccountBoundResult:
+        channel_key = f"weixin:{account_id}"
+        if channel_key in channel_bots:
+            note = "该账号已经在线，无需重复加载。"
+        else:
+            weixin_bot = WeixinBot(account_id=account_id)
+            weixin_bot.on_message(make_handler(channel_key))
+            router_bot.register(channel_key, weixin_bot)
+            channel_bots[channel_key] = weixin_bot
+            _start_channel_task(channel_key, weixin_bot)
+            logger.info(f"已热加载新的微信账号: {account_id}")
+            note = "新账号已热加载，无需重启当前进程。"
+
+        configured_ids = weixin_config.configured_account_ids
+        if configured_ids and account_id not in configured_ids:
+            note += (
+                f"\n注意：你当前 `.env` 固定了 `WEIXIN_ACCOUNT_IDS={','.join(configured_ids)}`，"
+                f"下次重启前记得把 `{account_id}` 也加进去，否则重启后不会自动启用。"
+            )
+
+        if "weixin" not in channel_config.enabled_channels:
+            note += "\n当前实例未开启微信通道；等你启用 `BOT_CHANNELS=feishu,weixin` 并重启后才会收消息。"
+            return AccountBoundResult(hot_loaded=False, note=note)
+
+        return AccountBoundResult(hot_loaded=True, note=note)
+
+    # 设置研究子 Agent 的回调：完成后通过路由通道推送结果
     async def research_result_callback(chat_id: str, result_text: str):
-        await bot.send_card(chat_id, title="研究报告", content=result_text, color="green")
+        await router_bot.send_card(chat_id, title="研究报告", content=result_text, color="green")
 
     research_manager.set_result_callback(research_result_callback)
-    logger.info("研究子 Agent 已就绪（后台异步研究，完成后飞书卡片推送）")
+    logger.info("研究子 Agent 已就绪（后台异步研究，完成后按通道路由推送）")
 
-    # 设置延迟任务管理器的回调：探索报告/定时提醒通过飞书卡片推送
+    # 设置延迟任务管理器的回调：探索报告/定时提醒通过路由通道推送
     async def delayed_task_callback(chat_id: str, title: str, content: str, color: str):
-        await bot.send_card(chat_id, title=title, content=content, color=color)
+        await router_bot.send_card(chat_id, title=title, content=content, color=color)
 
     delayed_task_manager.set_result_callback(delayed_task_callback)
-    logger.info("延迟任务管理器已就绪（后台探索 + 定时提醒，完成后飞书卡片推送）")
+    logger.info("延迟任务管理器已就绪（后台探索 + 定时提醒，完成后按通道路由推送）")
 
-    # 设置统一子 Agent 引擎的回调：后台研究完成后通过飞书卡片推送
+    # 设置统一子 Agent 引擎的回调：后台研究完成后通过路由通道推送
     from src.agent.sub_agent_engine import sub_agent_engine
 
     async def sub_agent_callback(chat_id: str, title: str, content: str, color: str):
-        await bot.send_card(chat_id, title=title, content=content, color=color)
+        await router_bot.send_card(chat_id, title=title, content=content, color=color)
 
     sub_agent_engine.set_result_callback(sub_agent_callback)
-    logger.info("统一子 Agent 引擎已就绪（后台研究完成后飞书卡片推送）")
+    logger.info("统一子 Agent 引擎已就绪（后台研究完成后按通道路由推送）")
 
     # 设置人工辅助登录回调：浏览器登录流程中推送截图/文案到当前会话
     from src.capabilities.browser import set_login_callbacks
 
     async def login_send_image(chat_id: str, image_b64: str):
-        await bot.send_image(chat_id, image_b64)
+        await router_bot.send_image(chat_id, image_b64)
 
     async def login_send_text(chat_id: str, text: str):
-        await bot.send_text(chat_id, text)
+        await router_bot.send_text(chat_id, text)
 
     set_login_callbacks(login_send_image, login_send_text)
-    logger.info("人工辅助登录已就绪（扫码登录时截图推送至飞书）")
+    logger.info("人工辅助登录已就绪（扫码登录时截图推送至对应通道）")
+
+    configure_weixin_binding(
+        send_text=login_send_text,
+        send_image=login_send_image,
+        on_account_bound=ensure_weixin_account_online,
+    )
+    primary_preview = ", ".join(sender_id[:8] + "..." for sender_id in PRIMARY_SENDER_IDS[:3]) or "未配置"
+    logger.info(f"微信绑定控制已就绪（主控私聊 {primary_preview} 可用 `/wx-bind` 返回新二维码）")
 
     # 设置主动问候的 Bot 引用（定时任务需要用来发消息）
     from src.scheduler.proactive import set_bot_ref
-    set_bot_ref(bot)
+    set_bot_ref(router_bot)
     logger.info("主动问候已就绪（工作日 9:00 早问候 + 周一 9:30 周报推送）")
 
     # 后台预热缺失的日摘要缓存（不阻塞启动，首次聊天时立即可用）
     asyncio.create_task(_warmup_digests())
 
+    for channel_name, bot in channel_bots.items():
+        _start_channel_task(channel_name, bot)
+
     try:
-        await bot.start()
+        await asyncio.gather(*start_tasks.values())
     except KeyboardInterrupt:
         logger.info("收到退出信号")
+    finally:
         sd_notify("STOPPING=1")
         stop_scheduler()
-        await bot.stop()
+        for bot in channel_bots.values():
+            try:
+                await bot.stop()
+            except Exception as e:
+                logger.warning(f"停止通道失败: {e}")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from collections import OrderedDict
 from typing import Callable, Awaitable
 
 from src.config import feishu_config
+from src.memory.raw_messages import store_raw_message
 from src.utils.logger import logger
 
 try:
@@ -57,6 +58,14 @@ class FeishuBot:
     def on_message(self, handler: MessageHandler):
         """注册消息处理回调"""
         self._handler = handler
+
+    @staticmethod
+    def _infer_chat_type(chat_id: str) -> str:
+        if chat_id.startswith("ou_"):
+            return "p2p"
+        if chat_id.startswith("oc_"):
+            return "group"
+        return "unknown"
     
     async def start(self):
         """启动飞书 Bot（阻塞运行）"""
@@ -137,6 +146,27 @@ class FeishuBot:
                 logger.error(f"发送失败: code={response.code}, msg={response.msg}")
             else:
                 logger.debug(f"文本消息已发送至 {chat_id}")
+                response_data = getattr(response, "data", None)
+                store_raw_message(
+                    channel="feishu",
+                    direction="outgoing",
+                    platform_msg_id=str(getattr(response_data, "message_id", "") or "").strip(),
+                    msg_type="text",
+                    chat_type=self._infer_chat_type(chat_id),
+                    created_at=None,
+                    content=text,
+                    raw_content=content,
+                    platform_chat_id=chat_id,
+                    logical_sender_id="feishu_bot",
+                    logical_chat_id=chat_id,
+                    media={"images": 0, "videos": 0, "files": 0},
+                    raw_payload={
+                        "receive_id_type": receive_id_type,
+                        "receive_id": chat_id,
+                        "msg_type": "text",
+                        "content": content,
+                    },
+                )
         except Exception as e:
             logger.error(f"发送消息异常: {e}")
 
@@ -193,6 +223,27 @@ class FeishuBot:
                 logger.error(f"图片发送失败: code={response.code}, msg={response.msg}")
             else:
                 logger.debug(f"图片消息已发送至 {chat_id}")
+                response_data = getattr(response, "data", None)
+                store_raw_message(
+                    channel="feishu",
+                    direction="outgoing",
+                    platform_msg_id=str(getattr(response_data, "message_id", "") or "").strip(),
+                    msg_type="image",
+                    chat_type=self._infer_chat_type(chat_id),
+                    created_at=None,
+                    content="[图片]",
+                    raw_content=content,
+                    platform_chat_id=chat_id,
+                    logical_sender_id="feishu_bot",
+                    logical_chat_id=chat_id,
+                    media={"images": 1, "videos": 0, "files": 0},
+                    raw_payload={
+                        "receive_id_type": receive_id_type,
+                        "receive_id": chat_id,
+                        "msg_type": "image",
+                        "content": content,
+                    },
+                )
         except Exception as e:
             logger.error(f"发送图片异常: {e}")
 
@@ -247,6 +298,27 @@ class FeishuBot:
                 await self.send_text(chat_id, f"**{title}**\n\n{content}")
             else:
                 logger.debug(f"卡片消息已发送至 {chat_id}")
+                response_data = getattr(response, "data", None)
+                store_raw_message(
+                    channel="feishu",
+                    direction="outgoing",
+                    platform_msg_id=str(getattr(response_data, "message_id", "") or "").strip(),
+                    msg_type="interactive",
+                    chat_type=self._infer_chat_type(chat_id),
+                    created_at=None,
+                    content=f"【{title}】\n\n{content}".strip(),
+                    raw_content=card_content,
+                    platform_chat_id=chat_id,
+                    logical_sender_id="feishu_bot",
+                    logical_chat_id=chat_id,
+                    media={"images": 0, "videos": 0, "files": 0},
+                    raw_payload={
+                        "receive_id_type": receive_id_type,
+                        "receive_id": chat_id,
+                        "msg_type": "interactive",
+                        "content": card,
+                    },
+                )
         except Exception as e:
             logger.error(f"发送卡片异常: {e}")
             # 降级为普通文本
@@ -532,8 +604,12 @@ class FeishuBot:
             chat_id = message.chat_id
             chat_type = message.chat_type  # "p2p" 或 "group"
             msg_type = message.message_type
+            raw_content = message.content or ""
             images: list[str] = []
             videos: list[str] = []
+            image_count = 0
+            video_count = 0
+            file_count = 0
 
             # 解析消息内容
             if msg_type == "text":
@@ -548,6 +624,7 @@ class FeishuBot:
                     image_content = json.loads(message.content)
                     image_key = image_content.get("image_key", "")
                     if image_key:
+                        image_count = 1
                         image_data = await self.download_image(msg_id, image_key)
                         if image_data:
                             images.append(image_data)
@@ -589,6 +666,8 @@ class FeishuBot:
                                     video_keys.append(fk)
                             elif tag == "a":
                                 text_parts.append(element.get("text", ""))
+                    image_count = len(image_keys)
+                    video_count = len(video_keys)
                     # 下载所有图片
                     for ik in image_keys:
                         image_data = await self.download_image(msg_id, ik)
@@ -617,6 +696,7 @@ class FeishuBot:
                     media_content = json.loads(message.content)
                     file_key = media_content.get("file_key", "")
                     if file_key:
+                        video_count = 1
                         video_data = await self.download_video(msg_id, file_key)
                         if video_data:
                             videos.append(video_data)
@@ -630,6 +710,7 @@ class FeishuBot:
                     content = "收到视频，但解析出了点问题"
 
             elif msg_type == "file":
+                file_count = 1
                 content = "收到！文件能力正在成长中，目前支持文字、图片和视频～"
             else:
                 content = f"收到！暂不支持 {msg_type} 类型消息，试试发文字、图片或视频吧～"
@@ -643,6 +724,43 @@ class FeishuBot:
             if videos:
                 extra += f" + {len(videos)} 个视频"
             logger.info(f"收到飞书消息 [{chat_type}] {sender_id}: {content[:50]}{extra}")
+
+            sender_id_payload = {}
+            sender_id_obj = getattr(sender, "sender_id", None)
+            for field in ("open_id", "user_id", "union_id"):
+                value = getattr(sender_id_obj, field, None)
+                if value:
+                    sender_id_payload[field] = value
+
+            reply_to = chat_id if chat_type == "group" else sender_id
+            store_raw_message(
+                channel="feishu",
+                platform_msg_id=msg_id,
+                msg_type=msg_type,
+                chat_type=chat_type,
+                created_at=getattr(message, "create_time", None),
+                content=content,
+                raw_content=raw_content,
+                platform_sender_id=sender_id,
+                platform_chat_id=chat_id,
+                logical_sender_id=sender_id,
+                logical_chat_id=reply_to,
+                media={
+                    "images": image_count,
+                    "videos": video_count,
+                    "files": file_count,
+                },
+                raw_payload={
+                    "message_id": msg_id,
+                    "chat_id": chat_id,
+                    "chat_type": chat_type,
+                    "message_type": msg_type,
+                    "content": raw_content,
+                    "create_time": getattr(message, "create_time", None),
+                    "sender_type": getattr(sender, "sender_type", ""),
+                    "sender_id": sender_id_payload,
+                },
+            )
 
             # ── 群消息智能过滤 ──
             if chat_type == "group":
@@ -664,7 +782,6 @@ class FeishuBot:
 
             # 调用注册的处理器
             if self._handler:
-                reply_to = chat_id if chat_type == "group" else sender_id
                 result = await self._handler(
                     sender_id, reply_to, content, msg_type, images, videos, chat_type,
                 )
