@@ -73,11 +73,14 @@
 - `memory/owner_bootstrap/skill_reinforcement.json`
 - `memory/owner_bootstrap/learning_journal.md`
 - `soul/ai_generated/skills/owner_*`
+- `memory/owner_bootstrap/knowledge_chunks.json`
+- `memory/owner_bootstrap/knowledge_graph.json`
 
 附带动作：
 
 - 自动从 `repeatable_playbooks` 与高置信 `knowledge_domains` 沉淀 `owner_*` 技能
 - 自动重算技能 mastery/stage，并刷新专业知识库摘要
+- 自动把知识库切成分层 chunk，并建立领域/技能/父子关系图谱边
 
 ### 5. 查看状态
 
@@ -168,6 +171,19 @@
 
 - `memory/owner_bootstrap/skill_reinforcement.json`
 - `memory/owner_bootstrap/learning_journal.md`
+
+## 知识命中说明
+
+- 运行时不再只注入整份知识摘要。
+- 系统会根据当前问题，从 `knowledge_chunks.json` 里做混合检索：
+  - 关键词匹配
+  - 本地 embedding 相似度
+  - 图谱边扩展
+  - 父块回填
+- 查询模式分三类：
+  - `global`：总体、框架、全局类问题，优先命中摘要块和 section 块
+  - `local`：具体概念或判断问题，优先命中领域 detail 块
+  - `skill`：怎么做、步骤、流程类问题，优先命中技能块和 linked skill
 
 ## 开发验证
 

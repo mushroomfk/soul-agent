@@ -10,7 +10,7 @@ from docx import Document
 
 from src import config
 from src.agent import soul_agent
-from src.owner_bootstrap import commands, compile as ob_compile, ingest, provider, reinforcement
+from src.owner_bootstrap import commands, compile as ob_compile, ingest, provider, reinforcement, knowledge, knowledge_provider
 from src.owner_bootstrap.provider import OwnerCognitionProvider
 from src.pipeline import ChatContext
 from src.skills import loader
@@ -76,6 +76,14 @@ def _patch_bootstrap_paths(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(reinforcement, "LEARNING_JOURNAL_PATH", bootstrap_dir / "learning_journal.md")
     monkeypatch.setattr(reinforcement, "SKILLS_DIR", skills_dir)
     monkeypatch.setattr(reinforcement, "rebuild_index", lambda: None)
+    monkeypatch.setattr(knowledge, "BOOTSTRAP_DIR", bootstrap_dir)
+    monkeypatch.setattr(knowledge, "KNOWLEDGE_DIR", bootstrap_dir / "knowledge")
+    monkeypatch.setattr(knowledge, "OWNER_KNOWLEDGE_SUMMARY_PATH", bootstrap_dir / "owner_knowledge.md")
+    monkeypatch.setattr(knowledge, "KNOWLEDGE_CHUNKS_PATH", bootstrap_dir / "knowledge_chunks.json")
+    monkeypatch.setattr(knowledge, "KNOWLEDGE_GRAPH_PATH", bootstrap_dir / "knowledge_graph.json")
+    monkeypatch.setattr(knowledge, "_EMBEDDER", None)
+    monkeypatch.setattr(knowledge, "_EMBEDDER_FAILED", True)
+    monkeypatch.setattr(knowledge, "_INDEX_CACHE", None)
     monkeypatch.setattr(loader, "SKILLS_DIR", skills_dir)
     loader.skill_registry._usage_file = skills_dir / "_usage.jsonl"
     loader.skill_registry.reload()
@@ -202,6 +210,8 @@ def test_owner_import_build_apply_and_provider(monkeypatch, tmp_path):
     assert ob_compile.LATEST_PROFILE_PATH.exists()
     assert reinforcement.OWNER_KNOWLEDGE_SUMMARY_PATH.exists()
     assert reinforcement.SKILL_REINFORCEMENT_PATH.exists()
+    assert knowledge.KNOWLEDGE_CHUNKS_PATH.exists()
+    assert knowledge.KNOWLEDGE_GRAPH_PATH.exists()
 
     profile_data = json.loads(ob_compile.LATEST_PROFILE_PATH.read_text(encoding="utf-8"))
     assert profile_data["reasoning_patterns"]
@@ -220,6 +230,17 @@ def test_owner_import_build_apply_and_provider(monkeypatch, tmp_path):
     assert reinforcement_data["skills"]
     owner_skill_names = list(reinforcement_data["skills"].keys())
     assert all((config.SKILLS_DIR / name / "SKILL.md").exists() for name in owner_skill_names)
+
+    retrieval_provider = knowledge_provider.OwnerKnowledgeProvider()
+    knowledge_ctx = ChatContext(
+        user_message="小红书运营怎么做数据复盘和选题？",
+        sender_id="owner",
+        chat_id="chat",
+        msg_type="text",
+    )
+    knowledge_prompt = _run(retrieval_provider.provide(knowledge_ctx))
+    assert knowledge_prompt is not None and "知识命中" in knowledge_prompt
+    assert "小红书运营" in knowledge_prompt or "数据复盘" in knowledge_prompt
 
 
 def test_owner_correct_updates_latest_profile(monkeypatch, tmp_path):

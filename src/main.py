@@ -28,6 +28,7 @@ from src.memory.emotional import UserProfileProvider, try_extract_milestone_from
 from src.memory.procedural import StrategiesProvider
 from src.memory.persona_provider import PersonaProvider
 from src.owner_bootstrap.provider import OwnerCognitionProvider
+from src.owner_bootstrap.knowledge_provider import OwnerKnowledgeProvider
 from src.memory.semantic import SemanticProvider
 from src.skills.provider import SkillContextProvider
 from src.skills.loader import skill_registry
@@ -63,6 +64,8 @@ def _create_pipeline() -> ChatPipeline:
     registry.register(PersonaProvider())
     # 1.5 主用户认知底座（高优先级，主用户判断逻辑先验）
     registry.register(OwnerCognitionProvider())
+    # 1.6 主用户知识命中（按问题检索专业知识 chunk）
+    registry.register(OwnerKnowledgeProvider())
     # 2. 实时时间感知（当前日期、星期、时段、节日）
     registry.register(TimeAwarenessProvider())
     # 3. 成长阶段（根据互动深度注入不同行为风格）

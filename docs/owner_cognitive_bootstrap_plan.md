@@ -159,3 +159,6 @@
 - `repeatable_playbooks` 会优先编译成 `owner_*` 技能；若流程证据不足，则回退用高置信 `knowledge_domains` 生成技能骨架。
 - 已实现技能强化状态管理：`seed -> practice -> reinforced -> mastered`。
 - 已实现专业知识库摘要和领域知识页编译，并接入 `memory/INDEX.md` 索引。
+- 已实现知识命中链路：`owner_knowledge.md / knowledge/*.md / owner_* skills` 会被切成分层 chunk，写入 `knowledge_chunks.json` 与 `knowledge_graph.json`。
+- 检索策略采用混合召回：关键词匹配 + 本地 embedding + 图谱边扩展 + 父块回填。
+- 查询模式分为 `global / local / skill`，分别偏向摘要块、领域块和技能块。

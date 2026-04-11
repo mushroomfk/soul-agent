@@ -16,6 +16,7 @@ from typing import Any
 from src.config import SKILLS_DIR
 from src.memory.wiki_index import rebuild_index
 from src.owner_bootstrap.ingest import BOOTSTRAP_DIR, LATEST_PROFILE_PATH
+from src.owner_bootstrap.knowledge import build_knowledge_index
 from src.owner_bootstrap.models import CognitiveProfile, CognitiveRule
 from src.skills.loader import skill_registry
 from src.utils.safe_io import safe_append_jsonl, safe_write_json, safe_write_text
@@ -554,6 +555,7 @@ def materialize_owner_capabilities(profile: CognitiveProfile) -> dict[str, Any]:
         _render_knowledge_summary(profile, reinforcement_state, knowledge_paths),
     )
     safe_write_text(LEARNING_JOURNAL_PATH, _render_learning_journal(reinforcement_state))
+    knowledge_index_outputs = build_knowledge_index(profile, reinforcement_state)
 
     try:
         rebuild_index()
@@ -565,6 +567,7 @@ def materialize_owner_capabilities(profile: CognitiveProfile) -> dict[str, Any]:
         "knowledge_doc_count": len(knowledge_paths),
         "reinforcement_path": str(SKILL_REINFORCEMENT_PATH),
         "knowledge_summary_path": str(OWNER_KNOWLEDGE_SUMMARY_PATH),
+        **knowledge_index_outputs,
     }
 
 
@@ -615,6 +618,7 @@ def record_skill_activation(skill_name: str, *, sender_id: str) -> None:
             OWNER_KNOWLEDGE_SUMMARY_PATH,
             _render_knowledge_summary(profile, state, knowledge_paths),
         )
+        build_knowledge_index(profile, state)
     safe_write_text(LEARNING_JOURNAL_PATH, _render_learning_journal(state))
     record_learning_signal(
         "skill_activation",

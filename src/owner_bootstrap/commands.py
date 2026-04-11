@@ -294,9 +294,12 @@ async def maybe_handle_owner_bootstrap_interaction(
                 "主用户认知底座已生效。\n\n"
                 f"{_job_summary(active_job)}\n\n"
                 f"稳定产物:\n- {result['owner_seed_path']}\n- {result['owner_public_path']}\n- {result['latest_profile_path']}\n"
-                f"- {result['knowledge_summary_path']}\n- {result['reinforcement_path']}\n\n"
+                f"- {result['knowledge_summary_path']}\n- {result['reinforcement_path']}\n"
+                f"- {result['knowledge_chunk_path']}\n- {result['knowledge_graph_path']}\n\n"
                 f"沉淀技能: {result['skill_count']} 个\n"
-                f"知识文档: {result['knowledge_doc_count']} 份"
+                f"知识文档: {result['knowledge_doc_count']} 份\n"
+                f"知识切片: {result['knowledge_chunk_count']} 个\n"
+                f"知识边: {result['knowledge_edge_count']} 条"
             ),
             "images": [],
         }
