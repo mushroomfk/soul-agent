@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import os
@@ -346,6 +347,10 @@ async def _activate_skill_tool(ctx: RunContext[SoulDeps], skill_name: str) -> st
 
     # 记录使用
     skill_registry.log_usage(skill_name, user_id=ctx.deps.sender_id)
+    if skill_name.startswith("owner_"):
+        from src.owner_bootstrap.reinforcement import record_skill_activation
+
+        record_skill_activation(skill_name, sender_id=ctx.deps.sender_id)
     return f"技能已激活。以下是完整执行指引：\n\n{content}"
 
 
@@ -534,9 +539,8 @@ _HISTORY_DIR = MEMORY_DIR / "chat_history"
 _chat_cache: dict[str, list[ModelMessage]] = {}
 
 
-def _history_path(chat_id: str) -> "Path":
+def _history_path(chat_id: str) -> Path:
     """对话历史文件路径"""
-    from pathlib import Path
     _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     safe_name = chat_id.replace("/", "_").replace("\\", "_")
     return _HISTORY_DIR / f"{safe_name}.json"
@@ -809,7 +813,6 @@ async def run_with_context(ctx: ChatContext) -> None:
     # 最多重试 3 次：七牛云网关偶发返回畸形 tool_calls（arguments=null），
     # openai SDK 验证失败，错误特征是 "validation errors for ChatCompletion"
     max_attempts = 3
-    last_error = None
     for attempt in range(max_attempts):
         try:
             result = await agent.run(user_msg, deps=deps, message_history=history or None)
@@ -818,7 +821,7 @@ async def run_with_context(ctx: ChatContext) -> None:
             if e.status_code == 429:
                 # 429 限流：沿降级链依次尝试
                 result = await _try_fallback_chain(
-                    agent, user_msg, deps, history, f"chat_model 触发 429"
+                    agent, user_msg, deps, history, "chat_model 触发 429"
                 )
                 break
             # 422 等非 429 HTTP 错误：工具参数过长导致 JSON 截断等
@@ -827,7 +830,6 @@ async def run_with_context(ctx: ChatContext) -> None:
                     f"API 返回 {e.status_code}（工具参数可能过长），"
                     f"重试第 {attempt + 2}/{max_attempts} 次"
                 )
-                last_error = e
                 import asyncio
                 await asyncio.sleep(1.5 * (attempt + 1))
                 continue
@@ -853,7 +855,6 @@ async def run_with_context(ctx: ChatContext) -> None:
                 logger.warning(
                     f"API 返回畸形响应（openai SDK 验证失败），重试第 {attempt + 2}/{max_attempts} 次"
                 )
-                last_error = e
                 import asyncio
                 await asyncio.sleep(1.5 * (attempt + 1))
                 continue

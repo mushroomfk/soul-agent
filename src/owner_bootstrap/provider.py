@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from src.config import is_primary_sender_id
 from src.memory.context_provider import ContextProvider, ContextStrategy
 from src.owner_bootstrap.compile import OWNER_PUBLIC_PATH, OWNER_SEED_PATH, is_owner_bootstrap_active
+from src.owner_bootstrap.reinforcement import load_owner_knowledge_summary
 
 if TYPE_CHECKING:
     from src.pipeline import ChatContext
@@ -29,13 +30,17 @@ class OwnerCognitionProvider(ContextProvider):
         text = target.read_text(encoding="utf-8").strip()
         if not text:
             return None
+        knowledge_summary = load_owner_knowledge_summary()
+        knowledge_block = ""
+        if knowledge_summary and is_primary_sender_id(ctx.sender_id):
+            knowledge_block = f"\n\n## 主用户专业知识库\n\n{knowledge_summary}"
 
         if is_primary_sender_id(ctx.sender_id):
             return (
                 "## 主用户认知底座\n\n"
                 "以下内容是主用户的高优先级认知底座。"
                 "当它与通用风格冲突时，优先保证判断逻辑、价值排序和推理路径贴近主用户。\n\n"
-                f"{text}"
+                f"{text}{knowledge_block}"
             )
 
         return (

@@ -5,6 +5,7 @@
 - 在现有图图架构上增加“主用户认知底座”，让 Bot 学会主用户的价值排序、推理路径、决策规则、表达习惯和稳定技能。
 - 外层身份不切换，内核判断显著向主用户靠拢。
 - V1 支持：文本、聊天记录、`md/txt/json/jsonl/docx/pdf`、图片/截图。音视频留到 V2。
+- 在蒸馏之外，自动发现可复用技能、建立强化学习记录，并沉淀专业知识库。
 
 ## 核心原则
 
@@ -97,6 +98,9 @@
 ## 运行时接入
 
 - 新增 `OwnerCognitionProvider`
+- 蒸馏 `apply` 后自动生成 `owner_*` 技能，并刷新技能索引
+- 技能激活会累计 `usage_count`、刷新 mastery/stage
+- 纠偏、反思、策略改写会同时写入学习信号，供下一轮强化与重编译使用
 - 注入顺序：
   1. `persona`
   2. `owner_cognition`
@@ -119,6 +123,12 @@
 - `memory/owner_bootstrap/latest_scorecard.json`
 - `memory/owner_bootstrap/evidence.sqlite3`
 - `memory/owner_bootstrap/corrections.jsonl`
+- `memory/owner_bootstrap/owner_knowledge.md`
+- `memory/owner_bootstrap/knowledge/*.md`
+- `memory/owner_bootstrap/skill_reinforcement.json`
+- `memory/owner_bootstrap/learning_journal.md`
+- `memory/owner_bootstrap/learning_signals.jsonl`
+- `soul/ai_generated/skills/owner_*`
 
 ## 保护策略
 
@@ -146,3 +156,6 @@
 - 已实现可离线运行的启发式蒸馏主链。
 - 通过 `OWNER_BOOTSTRAP_USE_LLM=true` 可开启模型增强抽取。
 - 默认情况下，本地测试不会依赖外部模型调用。
+- `repeatable_playbooks` 会优先编译成 `owner_*` 技能；若流程证据不足，则回退用高置信 `knowledge_domains` 生成技能骨架。
+- 已实现技能强化状态管理：`seed -> practice -> reinforced -> mastered`。
+- 已实现专业知识库摘要和领域知识页编译，并接入 `memory/INDEX.md` 索引。

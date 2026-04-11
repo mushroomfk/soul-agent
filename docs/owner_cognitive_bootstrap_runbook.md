@@ -68,6 +68,16 @@
 - `memory/owner_bootstrap/latest_profile.json`
 - `memory/owner_bootstrap/latest_scorecard.json`
 - `memory/owner_bootstrap/evidence.sqlite3`
+- `memory/owner_bootstrap/owner_knowledge.md`
+- `memory/owner_bootstrap/knowledge/*.md`
+- `memory/owner_bootstrap/skill_reinforcement.json`
+- `memory/owner_bootstrap/learning_journal.md`
+- `soul/ai_generated/skills/owner_*`
+
+附带动作：
+
+- 自动从 `repeatable_playbooks` 与高置信 `knowledge_domains` 沉淀 `owner_*` 技能
+- 自动重算技能 mastery/stage，并刷新专业知识库摘要
 
 ### 5. 查看状态
 
@@ -93,6 +103,12 @@
 
 - 若当前有激活的 collecting 任务：作为高优先级纠偏素材进入本轮导入
 - 若当前已有稳定底座：直接更新最新画像并局部重编译
+
+纠偏后的附带效果：
+
+- 增加学习信号，抑制错误模式继续被强化
+- 重新编译 `owner_*` 技能与知识页
+- 刷新技能强化状态
 
 ## 评分解释
 
@@ -128,6 +144,30 @@
 - `memory/owner_bootstrap/candidates.jsonl`
 
 这些内容用于后续重新 build 时作为候选线索，而不是直接生效。
+
+系统还会同时写入：
+
+- `memory/owner_bootstrap/learning_signals.jsonl`
+
+用途：
+
+- 记录 `owner-correct`
+- 记录 `reflect/evolve/procedural` 的候选更新
+- 记录 `owner_*` 技能激活带来的强化事件
+
+这些信号会在下一次 `apply` 时参与技能强化和知识库重编译。
+
+## 技能强化说明
+
+- `owner_*` 技能由稳定认知自动生成，不需要手工维护。
+- 技能每次被 `activate_skill` 调用，都会累计 `usage_count`。
+- 系统根据 `confidence + usage_count + candidate_updates - correction_count` 计算 `mastery_score`。
+- stage 分为 `seed / practice / reinforced / mastered`。
+
+状态文件：
+
+- `memory/owner_bootstrap/skill_reinforcement.json`
+- `memory/owner_bootstrap/learning_journal.md`
 
 ## 开发验证
 

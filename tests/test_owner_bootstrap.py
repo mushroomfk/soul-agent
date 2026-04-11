@@ -9,9 +9,11 @@ import fitz
 from docx import Document
 
 from src import config
-from src.owner_bootstrap import commands, compile as ob_compile, ingest, provider
+from src.agent import soul_agent
+from src.owner_bootstrap import commands, compile as ob_compile, ingest, provider, reinforcement
 from src.owner_bootstrap.provider import OwnerCognitionProvider
 from src.pipeline import ChatContext
+from src.skills import loader
 
 
 def _run(coro):
@@ -29,6 +31,8 @@ def _patch_bootstrap_paths(monkeypatch, tmp_path: Path) -> None:
     jobs_dir = bootstrap_dir / "jobs"
     snapshots_dir = bootstrap_dir / "snapshots"
     soul_dir = tmp_path / "soul"
+    ai_generated_dir = soul_dir / "ai_generated"
+    skills_dir = ai_generated_dir / "skills"
     latest_profile = bootstrap_dir / "latest_profile.json"
     latest_scorecard = bootstrap_dir / "latest_scorecard.json"
     latest_evidence = bootstrap_dir / "evidence.sqlite3"
@@ -37,10 +41,11 @@ def _patch_bootstrap_paths(monkeypatch, tmp_path: Path) -> None:
     owner_seed = soul_dir / "owner_seed.md"
     owner_public = soul_dir / "owner_public.md"
 
-    for path in (bootstrap_dir, jobs_dir, snapshots_dir, soul_dir):
+    for path in (bootstrap_dir, jobs_dir, snapshots_dir, soul_dir, ai_generated_dir, skills_dir):
         path.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(config, "PRIMARY_SENDER_IDS", ("owner",))
+    monkeypatch.setattr(config, "SKILLS_DIR", skills_dir)
 
     monkeypatch.setattr(ingest, "BOOTSTRAP_DIR", bootstrap_dir)
     monkeypatch.setattr(ingest, "JOBS_DIR", jobs_dir)
@@ -63,6 +68,17 @@ def _patch_bootstrap_paths(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(commands, "LATEST_PROFILE_PATH", latest_profile)
     monkeypatch.setattr(provider, "OWNER_SEED_PATH", owner_seed)
     monkeypatch.setattr(provider, "OWNER_PUBLIC_PATH", owner_public)
+    monkeypatch.setattr(reinforcement, "BOOTSTRAP_DIR", bootstrap_dir)
+    monkeypatch.setattr(reinforcement, "KNOWLEDGE_DIR", bootstrap_dir / "knowledge")
+    monkeypatch.setattr(reinforcement, "OWNER_KNOWLEDGE_SUMMARY_PATH", bootstrap_dir / "owner_knowledge.md")
+    monkeypatch.setattr(reinforcement, "SKILL_REINFORCEMENT_PATH", bootstrap_dir / "skill_reinforcement.json")
+    monkeypatch.setattr(reinforcement, "LEARNING_SIGNALS_PATH", bootstrap_dir / "learning_signals.jsonl")
+    monkeypatch.setattr(reinforcement, "LEARNING_JOURNAL_PATH", bootstrap_dir / "learning_journal.md")
+    monkeypatch.setattr(reinforcement, "SKILLS_DIR", skills_dir)
+    monkeypatch.setattr(reinforcement, "rebuild_index", lambda: None)
+    monkeypatch.setattr(loader, "SKILLS_DIR", skills_dir)
+    loader.skill_registry._usage_file = skills_dir / "_usage.jsonl"
+    loader.skill_registry.reload()
 
 
 def _create_materials(root: Path) -> Path:
@@ -184,6 +200,8 @@ def test_owner_import_build_apply_and_provider(monkeypatch, tmp_path):
     assert ob_compile.OWNER_SEED_PATH.exists()
     assert ob_compile.OWNER_PUBLIC_PATH.exists()
     assert ob_compile.LATEST_PROFILE_PATH.exists()
+    assert reinforcement.OWNER_KNOWLEDGE_SUMMARY_PATH.exists()
+    assert reinforcement.SKILL_REINFORCEMENT_PATH.exists()
 
     profile_data = json.loads(ob_compile.LATEST_PROFILE_PATH.read_text(encoding="utf-8"))
     assert profile_data["reasoning_patterns"]
@@ -196,6 +214,12 @@ def test_owner_import_build_apply_and_provider(monkeypatch, tmp_path):
     guest_prompt = _run(owner_provider.provide(guest_ctx))
     assert owner_prompt is not None and "主用户认知底座" in owner_prompt
     assert guest_prompt is not None and "主用户通用方法论" in guest_prompt
+    assert "主用户专业知识库" in owner_prompt
+
+    reinforcement_data = json.loads(reinforcement.SKILL_REINFORCEMENT_PATH.read_text(encoding="utf-8"))
+    assert reinforcement_data["skills"]
+    owner_skill_names = list(reinforcement_data["skills"].keys())
+    assert all((config.SKILLS_DIR / name / "SKILL.md").exists() for name in owner_skill_names)
 
 
 def test_owner_correct_updates_latest_profile(monkeypatch, tmp_path):
@@ -258,3 +282,81 @@ def test_owner_correct_updates_latest_profile(monkeypatch, tmp_path):
     profile_data = json.loads(ob_compile.LATEST_PROFILE_PATH.read_text(encoding="utf-8"))
     serialized = json.dumps(profile_data, ensure_ascii=False)
     assert "先说结论再拆逻辑" in serialized
+
+
+def test_owner_skill_activation_updates_reinforcement(monkeypatch, tmp_path):
+    _patch_bootstrap_paths(monkeypatch, tmp_path)
+    materials = _create_materials(tmp_path)
+
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-import start",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="如果信息逻辑不成立，我会先拆前提，再给建议。",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="遇到高风险问题时，我会先止损，再升级处理，再决定输出建议。",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="不像我的是空泛安慰，像我的是先说结论再拆逻辑。",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content=f'/owner-import add-path "{materials}"',
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-import apply",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+
+    reinforcement_data = json.loads(reinforcement.SKILL_REINFORCEMENT_PATH.read_text(encoding="utf-8"))
+    skill_name = next(iter(reinforcement_data["skills"]))
+
+    deps = soul_agent.SoulDeps(sender_id="owner", chat_id="chat", chat_type="p2p")
+    ctx = type("FakeRunContext", (), {"deps": deps})()
+    result = _run(soul_agent._activate_skill_tool(ctx, skill_name))
+    assert "技能已激活" in result
+
+    updated = json.loads(reinforcement.SKILL_REINFORCEMENT_PATH.read_text(encoding="utf-8"))
+    assert updated["skills"][skill_name]["usage_count"] == 1
+    assert updated["skills"][skill_name]["stage"] in {"practice", "reinforced", "mastered"}

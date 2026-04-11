@@ -29,6 +29,7 @@ from src.owner_bootstrap.ingest import (
     write_job_outputs,
 )
 from src.owner_bootstrap.models import CognitiveRule
+from src.owner_bootstrap.reinforcement import materialize_owner_capabilities
 from src.owner_bootstrap.score import build_scorecard
 from src.owner_bootstrap.synthesize import merge_corrections_into_profile, synthesize_profile
 from src.utils.safe_io import safe_write_json
@@ -141,7 +142,15 @@ async def _apply_direct_correction(sender_id: str, text: str) -> dict[str, Any]:
         OWNER_SEED_PATH.write_text(seed_path.read_text(encoding="utf-8"), encoding="utf-8")
     if public_path != OWNER_PUBLIC_PATH:
         OWNER_PUBLIC_PATH.write_text(public_path.read_text(encoding="utf-8"), encoding="utf-8")
-    return {"text": "已写入主用户纠偏，并完成局部重编译。", "images": []}
+    capability_outputs = materialize_owner_capabilities(profile)
+    return {
+        "text": (
+            "已写入主用户纠偏，并完成局部重编译。\n\n"
+            f"强化技能: {capability_outputs['skill_count']} 个\n"
+            f"知识文档: {capability_outputs['knowledge_doc_count']} 份"
+        ),
+        "images": [],
+    }
 
 
 async def _capture_collecting_material(sender_id: str, content: str, msg_type: str, images: list[str]) -> dict[str, Any] | None:
@@ -284,7 +293,10 @@ async def maybe_handle_owner_bootstrap_interaction(
             "text": (
                 "主用户认知底座已生效。\n\n"
                 f"{_job_summary(active_job)}\n\n"
-                f"稳定产物:\n- {result['owner_seed_path']}\n- {result['owner_public_path']}\n- {result['latest_profile_path']}"
+                f"稳定产物:\n- {result['owner_seed_path']}\n- {result['owner_public_path']}\n- {result['latest_profile_path']}\n"
+                f"- {result['knowledge_summary_path']}\n- {result['reinforcement_path']}\n\n"
+                f"沉淀技能: {result['skill_count']} 个\n"
+                f"知识文档: {result['knowledge_doc_count']} 份"
             ),
             "images": [],
         }

@@ -22,6 +22,10 @@ from src.owner_bootstrap.ingest import (
     snapshot_current_outputs,
 )
 from src.owner_bootstrap.models import CognitiveProfile, CognitiveRule, ImportJob
+from src.owner_bootstrap.reinforcement import (
+    materialize_owner_capabilities,
+    record_learning_signal,
+)
 from src.utils.frontmatter import inject_frontmatter
 from src.utils.safe_io import safe_append_jsonl, safe_write_json, safe_write_text
 
@@ -137,6 +141,7 @@ def apply_built_job(job: ImportJob) -> dict[str, Any]:
     safe_write_json(LATEST_SCORECARD_PATH, scorecard)
     shutil.copy2(seed_path, OWNER_SEED_PATH)
     shutil.copy2(public_path, OWNER_PUBLIC_PATH)
+    capability_outputs = materialize_owner_capabilities(profile)
 
     evidence_path = Path(job.evidence_db_path)
     if evidence_path.exists():
@@ -159,6 +164,7 @@ def apply_built_job(job: ImportJob) -> dict[str, Any]:
         "owner_seed_path": str(OWNER_SEED_PATH),
         "owner_public_path": str(OWNER_PUBLIC_PATH),
         "latest_profile_path": str(LATEST_PROFILE_PATH),
+        **capability_outputs,
     }
 
 
@@ -176,6 +182,12 @@ def record_candidate_cognitive_update(
         "metadata": metadata or {},
     }
     safe_append_jsonl(BOOTSTRAP_DIR / "candidates.jsonl", record)
+    record_learning_signal(
+        "candidate_update",
+        section,
+        content,
+        metadata={"source": source, **(metadata or {})},
+    )
 
 
 def record_correction(text: str, *, sender_id: str) -> None:
@@ -185,4 +197,10 @@ def record_correction(text: str, *, sender_id: str) -> None:
             "text": text,
             "sender_id": sender_id,
         },
+    )
+    record_learning_signal(
+        "correction",
+        "correction",
+        text,
+        metadata={"sender_id": sender_id},
     )
