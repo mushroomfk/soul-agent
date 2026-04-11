@@ -23,6 +23,9 @@ KNOWLEDGE_CHUNKS_PATH = BOOTSTRAP_DIR / "knowledge_chunks.json"
 KNOWLEDGE_GRAPH_PATH = BOOTSTRAP_DIR / "knowledge_graph.json"
 
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{2,6}|[A-Za-z]{2,}")
+_CJK_SEQ_RE = re.compile(r"[\u4e00-\u9fff]+")
+_ASCII_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+_CJK_SPLIT_RE = re.compile(r"(?:怎么做|怎么|如何|以及|还有|然后|最后|并且|并|和|与|及|先|再|后|[，。、！？；：\s]+)")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _BULLET_RE = re.compile(r"^(\s*[-*]\s+|\s*\d+\.\s+)")
@@ -104,14 +107,33 @@ def _clip(text: str, limit: int = 260) -> str:
 def _normalize_tokens(text: str, *, limit: int = 8) -> list[str]:
     seen: set[str] = set()
     items: list[str] = []
-    for token in _TOKEN_RE.findall(text or ""):
+
+    def push(token: str) -> bool:
         token = token.strip().lower()
         if len(token) < 2 or token in seen:
-            continue
+            return False
         seen.add(token)
         items.append(token)
-        if len(items) >= limit:
-            break
+        return len(items) >= limit
+
+    raw_text = text or ""
+    for word in _ASCII_WORD_RE.findall(raw_text):
+        if push(word):
+            return items
+
+    normalized_text = _CJK_SPLIT_RE.sub(" ", raw_text)
+    for seq in _CJK_SEQ_RE.findall(normalized_text):
+        seq = seq.strip()
+        if len(seq) <= 2:
+            if push(seq):
+                return items
+            continue
+        max_n = min(6, len(seq))
+        min_n = 3 if len(seq) >= 3 else 2
+        for n in range(max_n, min_n - 1, -1):
+            for idx in range(0, len(seq) - n + 1):
+                if push(seq[idx: idx + n]):
+                    return items
     return items
 
 
@@ -276,12 +298,22 @@ def _embed_texts(texts: list[str]) -> list[list[float]]:
 def _keyword_overlap(query_tokens: list[str], chunk: KnowledgeChunk) -> float:
     if not query_tokens:
         return 0.0
+    haystack = " ".join(
+        [
+            chunk.title,
+            *chunk.section_path,
+            chunk.text,
+            *chunk.linked_domains,
+            *chunk.linked_skills,
+        ]
+    ).lower()
     overlap = len(set(query_tokens) & set(chunk.keywords))
-    if overlap == 0:
+    direct_hits = sum(1 for token in query_tokens if token in haystack)
+    match_count = max(overlap, direct_hits)
+    if match_count == 0:
         return 0.0
-    text = chunk.text.lower()
-    phrase_bonus = 0.12 if any(token in text for token in query_tokens[:3]) else 0.0
-    return min(1.0, overlap / max(len(query_tokens), 1) + phrase_bonus)
+    phrase_bonus = 0.12 if any(token in haystack for token in query_tokens[:3]) else 0.0
+    return min(1.0, match_count / max(len(query_tokens), 1) + phrase_bonus)
 
 
 def _cosine(query_embedding: list[float], chunk_embedding: list[float]) -> float:
@@ -593,8 +625,17 @@ def retrieve_owner_knowledge(
     for chunk in chunks:
         lexical = _keyword_overlap(query_tokens, chunk)
         semantic = _cosine(query_embedding, chunk.embedding)
+        has_link_match = any(
+            token in " ".join(chunk.linked_domains + chunk.linked_skills).lower()
+            for token in query_tokens
+        )
+        signal_strength = max(lexical, semantic, 0.18 if has_link_match else 0.0)
+        if signal_strength < 0.16:
+            base_scores[chunk.chunk_id] = 0.0
+            continue
         prior = priors.get(chunk.doc_type, 0.0) + level_priors.get(chunk.level, 0.0)
-        link_bonus = 0.08 if any(token in " ".join(chunk.linked_domains + chunk.linked_skills).lower() for token in query_tokens) else 0.0
+        prior = prior * min(1.0, 0.5 + signal_strength)
+        link_bonus = 0.08 if has_link_match else 0.0
         confidence_bonus = min(0.12, chunk.confidence * 0.12)
         base_scores[chunk.chunk_id] = round(lexical * 0.42 + semantic * 0.36 + prior + link_bonus + confidence_bonus, 4)
 

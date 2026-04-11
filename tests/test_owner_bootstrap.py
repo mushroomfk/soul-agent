@@ -242,6 +242,15 @@ def test_owner_import_build_apply_and_provider(monkeypatch, tmp_path):
     assert knowledge_prompt is not None and "知识命中" in knowledge_prompt
     assert "小红书运营" in knowledge_prompt or "数据复盘" in knowledge_prompt
 
+    unrelated_ctx = ChatContext(
+        user_message="量子引力和黑洞蒸发的数学证明是什么？",
+        sender_id="owner",
+        chat_id="chat",
+        msg_type="text",
+    )
+    unrelated_prompt = _run(retrieval_provider.provide(unrelated_ctx))
+    assert unrelated_prompt is None
+
 
 def test_owner_correct_updates_latest_profile(monkeypatch, tmp_path):
     _patch_bootstrap_paths(monkeypatch, tmp_path)
