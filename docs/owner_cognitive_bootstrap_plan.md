@@ -17,6 +17,23 @@
   - 单次表达和低置信总结最低
 - 客户侧只继承脱敏后的通用方法论，不继承主用户私人表达和私人事实。
 
+## 多用户隔离
+
+- 主用户底座不是全局人格覆盖，而是按 `sender_id` 做权限分流。
+- 主用户识别依赖 `PRIMARY_SENDER_ID / PRIMARY_SENDER_IDS` 白名单。
+- `/owner-*` 命令只允许主用户私聊触发；群聊和普通用户不得进入导入、apply、纠偏链路。
+- 运行时注入分两层：
+  - 主用户：注入 `owner_seed.md` + 私有知识摘要
+  - 其他用户：只注入 `owner_public.md`，且只能看到脱敏方法论
+- 知识命中分权限：
+  - 主用户检索允许 `include_private=True`
+  - 其他用户只能命中 `privacy != private` 的知识 chunk
+- 记忆层继续按现有多用户模型隔离：
+  - 个人记忆按 `sender_id`
+  - 群聊记忆按 `chat_id`
+  - 群聊公开讨论不得回写私人画像
+- 主用户稳定认知只允许通过主用户导入链路改写；其他用户的对话、记忆、策略更新都不得直接污染主用户底座。
+
 ## 结构化模型
 
 - `CognitiveProfile`
@@ -123,6 +140,7 @@
 - `memory/owner_bootstrap/latest_scorecard.json`
 - `memory/owner_bootstrap/evidence.sqlite3`
 - `memory/owner_bootstrap/corrections.jsonl`
+- `memory/owner_bootstrap/candidates_consumed.jsonl`
 - `memory/owner_bootstrap/owner_knowledge.md`
 - `memory/owner_bootstrap/knowledge/*.md`
 - `memory/owner_bootstrap/skill_reinforcement.json`
@@ -141,6 +159,10 @@
   - `/owner-correct`
 - 候选区（`candidates.jsonl`）在下一次 build 时自动消费合入，消费后归档到 `candidates_consumed.jsonl`。
 - 每维度最多消费 5 条候选，置信度 0.72、优先级 0.5，排在稳定规则之后。
+- 候选消费采用原子 `take/archive`：
+  - `append` 与 `take` 共用同一把旁路锁
+  - `build` 读取到的候选与被清空的候选必须是同一批
+  - 避免并发下出现“新候选被清空，但没进本次 build”的丢信号问题
 
 ## 公开层脱敏
 
