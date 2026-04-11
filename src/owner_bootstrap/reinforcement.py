@@ -16,6 +16,7 @@ from typing import Any
 from src.config import SKILLS_DIR
 from src.memory.wiki_index import rebuild_index
 from src.owner_bootstrap.ingest import BOOTSTRAP_DIR, LATEST_PROFILE_PATH
+from src.utils.logger import logger
 from src.owner_bootstrap.knowledge import build_knowledge_index
 from src.owner_bootstrap.models import CognitiveProfile, CognitiveRule
 from src.skills.loader import skill_registry
@@ -559,8 +560,8 @@ def materialize_owner_capabilities(profile: CognitiveProfile) -> dict[str, Any]:
 
     try:
         rebuild_index()
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"wiki 索引重建失败: {e}")
 
     return {
         "skill_count": len(specs),
@@ -592,25 +593,36 @@ def record_learning_signal(
 
 
 def record_skill_activation(skill_name: str, *, sender_id: str) -> None:
-    state = _read_json(SKILL_REINFORCEMENT_PATH)
-    skills = dict(state.get("skills", {}) or {})
-    if skill_name not in skills:
+    """记录技能激活，使用文件锁保证并发安全的 read-modify-write。"""
+    from src.utils.safe_io import safe_read_modify_write_json
+
+    _found = False
+
+    def _update(state: dict[str, Any]) -> dict[str, Any]:
+        nonlocal _found
+        skills = dict(state.get("skills", {}) or {})
+        if skill_name not in skills:
+            return state
+        _found = True
+        entry = dict(skills[skill_name])
+        entry["usage_count"] = int(entry.get("usage_count", 0) or 0) + 1
+        entry["last_used_at"] = _now_iso()
+        entry["mastery_score"] = _mastery_score(
+            confidence=float(entry.get("confidence", 0.8) or 0.8),
+            usage_count=entry["usage_count"],
+            candidate_updates=int(entry.get("candidate_updates", 0) or 0),
+            correction_count=int(entry.get("correction_count", 0) or 0),
+        )
+        entry["stage"] = _mastery_stage(entry["mastery_score"])
+        skills[skill_name] = entry
+        state["skills"] = skills
+        state["updated_at"] = _now_iso()
+        return state
+
+    state = safe_read_modify_write_json(SKILL_REINFORCEMENT_PATH, _update)
+    if not _found:
         return
 
-    entry = dict(skills[skill_name])
-    entry["usage_count"] = int(entry.get("usage_count", 0) or 0) + 1
-    entry["last_used_at"] = _now_iso()
-    entry["mastery_score"] = _mastery_score(
-        confidence=float(entry.get("confidence", 0.8) or 0.8),
-        usage_count=entry["usage_count"],
-        candidate_updates=int(entry.get("candidate_updates", 0) or 0),
-        correction_count=int(entry.get("correction_count", 0) or 0),
-    )
-    entry["stage"] = _mastery_stage(entry["mastery_score"])
-    skills[skill_name] = entry
-    state["skills"] = skills
-    state["updated_at"] = _now_iso()
-    safe_write_json(SKILL_REINFORCEMENT_PATH, state)
     profile = _load_latest_profile()
     if profile is not None:
         knowledge_paths = _write_knowledge_docs(profile, state)

@@ -9,7 +9,13 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from src.owner_bootstrap.ingest import load_artifacts, load_atomic_units, load_clusters
+from src.owner_bootstrap.ingest import (
+    archive_candidates,
+    load_artifacts,
+    load_atomic_units,
+    load_clusters,
+    take_candidates,
+)
 from src.owner_bootstrap.models import CognitiveProfile, CognitiveRule, EvidenceItem, ImportArtifact, ImportJob
 
 _DIMENSION_TO_FIELD = {
@@ -132,6 +138,68 @@ def merge_corrections_into_profile(profile: CognitiveProfile, corrections: list[
     return profile
 
 
+# --------------- 候选消费 ---------------
+
+_MAX_CANDIDATES_PER_DIMENSION = 5
+
+
+def _classify_candidate_dimension(candidate: dict[str, Any]) -> str:
+    """将候选记录分类到认知维度（镜像 atomize._detect_dimension 的逻辑）。"""
+    content = (candidate.get("content", "") + " " + candidate.get("section", "")).lower()
+    if any(kw in content for kw in ("语气", "表达", "措辞", "先说结论")):
+        return "style_surface"
+    if any(kw in content for kw in ("逻辑", "前提", "推理", "拆")):
+        return "reasoning_patterns"
+    if any(kw in content for kw in ("止损", "升级", "判断", "决策", "拒绝")):
+        return "decision_policies"
+    if any(kw in content for kw in ("原则", "底线", "必须", "优先")):
+        return "value_hierarchy"
+    if any(kw in content for kw in ("擅长", "领域", "知识", "技能", "方法论")):
+        return "knowledge_domains"
+    if any(kw in content for kw in ("步骤", "流程", "第一步")):
+        return "repeatable_playbooks"
+    if any(kw in content for kw in ("避免", "不要", "不像我")):
+        return "anti_patterns"
+    return "reasoning_patterns"
+
+
+def _candidates_to_rules(candidates: list[dict[str, Any]]) -> list[CognitiveRule]:
+    """将候选记录转为低优先级认知规则（置信度 0.72，优先级 0.5）。"""
+    rules: list[CognitiveRule] = []
+    seen_content: set[str] = set()
+    for candidate in candidates:
+        content = (candidate.get("content", "") or "").strip()
+        if not content or content in seen_content:
+            continue
+        seen_content.add(content)
+        dimension = _classify_candidate_dimension(candidate)
+        rules.append(CognitiveRule(
+            rule_id=f"candidate_{uuid.uuid4().hex[:10]}",
+            dimension=dimension,
+            summary=content[:80],
+            declared_self=[],
+            observed_pattern=[content],
+            resolved_rule=content,
+            confidence=0.72,
+            priority=0.5,
+            evidence=[EvidenceItem(
+                source_type=candidate.get("source", "candidate"),
+                source_id="candidate",
+                snippet=content[:200],
+                dimension=dimension,
+                confidence=0.72,
+                recency_score=0.8,
+                privacy="private",
+            )],
+            metadata={
+                "from_candidate": True,
+                "original_source": candidate.get("source", ""),
+                "original_section": candidate.get("section", ""),
+            },
+        ))
+    return rules
+
+
 def synthesize_profile(job: ImportJob) -> CognitiveProfile:
     artifacts = _artifact_map(load_artifacts(job))
     units = _unit_map(job)
@@ -160,6 +228,20 @@ def synthesize_profile(job: ImportJob) -> CognitiveProfile:
             section_rules[field_name].append(rule)
         else:
             uncertainty_rules.append(rule)
+
+    # --- 合并待消费的候选认知更新（来自 evolve/reflect/procedural 的低优先级线索）---
+    candidates = take_candidates()
+    if candidates:
+        candidate_rules = _candidates_to_rules(candidates)
+        candidate_counts: dict[str, int] = defaultdict(int)
+        for rule in candidate_rules:
+            field_name = _DIMENSION_TO_FIELD.get(rule.dimension)
+            if field_name and candidate_counts[field_name] < _MAX_CANDIDATES_PER_DIMENSION:
+                section_rules[field_name].append(rule)
+                candidate_counts[field_name] += 1
+            elif not field_name:
+                uncertainty_rules.append(rule)
+        archive_candidates(candidates)
 
     if identity_rules:
         primary = identity_rules[0]

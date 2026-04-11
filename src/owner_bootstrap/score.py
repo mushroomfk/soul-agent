@@ -93,6 +93,7 @@ def _blended_score(items, artifacts) -> float:
 
 
 def build_scorecard(job: ImportJob, profile: CognitiveProfile) -> dict:
+    """构建评分卡。bootstrap_only 模式会施加惩罚系数并收紧门槛。"""
     validation = _validation_artifacts(job)
     reasoning_match = _blended_score(profile.reasoning_patterns, validation)
     decision_match = _blended_score(profile.decision_policies, validation)
@@ -108,13 +109,25 @@ def build_scorecard(job: ImportJob, profile: CognitiveProfile) -> dict:
         4,
     )
 
+    # bootstrap_only 惩罚：无聊天记录交叉验证时，评分打折 + 门槛提升
+    warnings: list[str] = []
+    bootstrap_penalty: float = 1.0
+    if job.bootstrap_only:
+        bootstrap_penalty = 0.88
+        total = round(total * bootstrap_penalty, 4)
+        warnings.append("无聊天记录交叉验证，评分仅基于覆盖度")
+
+    stable_count = profile.stable_rule_count()
+
     scorecard = {
         "job_id": job.job_id,
         "bootstrap_only": job.bootstrap_only,
         "artifact_count": job.artifact_count,
         "validation_chat_samples": len(validation),
-        "stable_rule_count": profile.stable_rule_count(),
+        "stable_rule_count": stable_count,
         "uncertainty_count": len(profile.uncertainties),
+        "bootstrap_penalty": bootstrap_penalty,
+        "warnings": warnings,
         "dimension_counts": dict(
             Counter(
                 [
@@ -137,10 +150,13 @@ def build_scorecard(job: ImportJob, profile: CognitiveProfile) -> dict:
             "total": total,
         },
     }
+    # bootstrap_only 模式门槛更严：总分 >= 0.72 且稳定规则 >= 5
+    threshold = 0.72 if job.bootstrap_only else 0.62
     scorecard["allow_apply"] = bool(
-        total >= 0.62
+        total >= threshold
         and reasoning_match >= 0.55
         and decision_match >= 0.55
         and fact_consistency >= 0.5
+        and (stable_count >= 5 if job.bootstrap_only else True)
     )
     return scorecard

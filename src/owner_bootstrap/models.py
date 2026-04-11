@@ -140,6 +140,13 @@ class CognitiveRule:
     evidence: list[EvidenceItem] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def has_private_evidence(self) -> bool:
+        """所有证据均为 private 时返回 True — 该规则完全来源于私人素材。"""
+        if not self.evidence:
+            return False
+        return all(e.privacy == "private" for e in self.evidence)
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["evidence"] = [item.to_dict() for item in self.evidence]

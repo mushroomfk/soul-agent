@@ -22,6 +22,8 @@ JOBS_DIR = BOOTSTRAP_DIR / "jobs"
 SNAPSHOTS_DIR = BOOTSTRAP_DIR / "snapshots"
 ACTIVE_JOBS_FILE = BOOTSTRAP_DIR / "active_jobs.json"
 CORRECTIONS_FILE = BOOTSTRAP_DIR / "corrections.jsonl"
+CANDIDATES_FILE = BOOTSTRAP_DIR / "candidates.jsonl"
+CANDIDATES_CONSUMED_FILE = BOOTSTRAP_DIR / "candidates_consumed.jsonl"
 LATEST_PROFILE_PATH = BOOTSTRAP_DIR / "latest_profile.json"
 LATEST_SCORECARD_PATH = BOOTSTRAP_DIR / "latest_scorecard.json"
 LATEST_EVIDENCE_DB_PATH = BOOTSTRAP_DIR / "evidence.sqlite3"
@@ -595,3 +597,41 @@ def write_job_outputs(job: ImportJob, *, profile: dict[str, Any], scorecard: dic
     job.draft_profile_path = str(profile_path)
     job.scorecard_path = str(scorecard_path)
     save_import_job(job)
+
+
+def load_candidates() -> list[dict[str, Any]]:
+    """读取所有待消费的候选认知更新。"""
+    if not CANDIDATES_FILE.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in CANDIDATES_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(parsed, dict):
+            rows.append(parsed)
+    return rows
+
+
+def take_candidates() -> list[dict[str, Any]]:
+    """原子读取并清空候选认知更新，避免并发写入时丢信号。"""
+    from src.utils.safe_io import safe_take_jsonl
+
+    return safe_take_jsonl(CANDIDATES_FILE)
+
+
+def archive_candidates(rows: list[dict[str, Any]]) -> None:
+    """将已消费的候选记录归档到 candidates_consumed.jsonl。"""
+    if not rows:
+        return
+    from src.utils.safe_io import safe_append_jsonl
+
+    consumed_at = datetime.now().isoformat(timespec="seconds")
+    for row in rows:
+        archived = dict(row)
+        archived["consumed_at"] = consumed_at
+        safe_append_jsonl(CANDIDATES_CONSUMED_FILE, archived)

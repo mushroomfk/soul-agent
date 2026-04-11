@@ -61,7 +61,12 @@ def cluster_job(job: ImportJob) -> list[ClusteredUnit]:
         for group in groups:
             declared = {item.text for item in group if item.stance == "declared_self"}
             observed = {item.text for item in group if item.stance == "observed_pattern"}
-            conflict = bool(declared and observed and _similarity(next(iter(declared)), next(iter(observed))) < 0.18)
+            # 全对比较：declared × observed 所有组合的平均相似度
+            conflict = False
+            if declared and observed:
+                pair_sims = [_similarity(d, o) for d in declared for o in observed]
+                avg_sim = sum(pair_sims) / len(pair_sims)
+                conflict = avg_sim < 0.18
             confidence = round(sum(item.confidence for item in group) / len(group), 4)
             clusters.append(
                 ClusteredUnit(

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from src.config import is_primary_sender_id
@@ -28,7 +29,9 @@ class OwnerKnowledgeProvider(ContextProvider):
             return None
 
         is_owner = is_primary_sender_id(ctx.sender_id)
-        result = knowledge.retrieve_owner_knowledge(query, include_private=is_owner)
+        result = await asyncio.to_thread(
+            knowledge.retrieve_owner_knowledge, query, include_private=is_owner
+        )
         items = list(result.get("items", []) or [])
         if not items:
             return None

@@ -198,6 +198,10 @@ async def _describe_image(path: str, label: str) -> str:
 async def _units_from_artifact(artifact: ImportArtifact) -> list[AtomicUnit]:
     if artifact.media_type == "image":
         image_text = await _describe_image(artifact.path, artifact.label)
+        # 非 LLM 模式下只拿到文件名，无法提取认知单元，跳过
+        if image_text == artifact.label and len(image_text.strip()) < 6:
+            logger.debug(f"跳过图片素材（非 LLM 模式下无法提取认知单元）: {artifact.label}")
+            return []
         artifact = ImportArtifact.from_dict({
             **artifact.to_dict(),
             "text": image_text,

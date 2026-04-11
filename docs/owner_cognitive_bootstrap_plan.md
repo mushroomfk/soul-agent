@@ -139,6 +139,22 @@
 - 稳定认知层只允许通过：
   - `/owner-import apply`
   - `/owner-correct`
+- 候选区（`candidates.jsonl`）在下一次 build 时自动消费合入，消费后归档到 `candidates_consumed.jsonl`。
+- 每维度最多消费 5 条候选，置信度 0.72、优先级 0.5，排在稳定规则之后。
+
+## 公开层脱敏
+
+- `compile_owner_public` 执行内容级脱敏：
+  - 过滤全部证据为 `privacy=private` 的规则
+  - 过滤包含私人事实标记的规则（地域、营收、复购率等）
+  - 第一人称替换：`我的 → 主用户的`、`我会 → 应当` 等
+
+## 评分策略
+
+- `bootstrap_only` 模式（无聊天记录）施加 0.88 惩罚系数
+- `bootstrap_only` 模式门槛提升至 0.72（正常为 0.62）
+- `bootstrap_only` 模式额外要求 `stable_rule_count >= 5`
+- scorecard 增加 `warnings` 列表和 `bootstrap_penalty` 字段
 
 ## 测试要求
 
@@ -158,6 +174,11 @@
 - 默认情况下，本地测试不会依赖外部模型调用。
 - `repeatable_playbooks` 会优先编译成 `owner_*` 技能；若流程证据不足，则回退用高置信 `knowledge_domains` 生成技能骨架。
 - 已实现技能强化状态管理：`seed -> practice -> reinforced -> mastered`。
+- 技能激活使用文件锁（`safe_read_modify_write_json`）保证并发安全。
+- 聚类冲突检测使用全对比较（declared × observed 所有组合的平均相似度）。
+- 非 LLM 模式下图片素材优雅跳过，不产生空原子单元。
+- wiki 索引重建失败会记录 warning 日志，不再静默吞掉异常。
+- Provider 层使用 `asyncio.to_thread` 包装同步文件 IO，避免阻塞事件循环。
 - 已实现专业知识库摘要和领域知识页编译，并接入 `memory/INDEX.md` 索引。
 - 已实现知识命中链路：`owner_knowledge.md / knowledge/*.md / owner_* skills` 会被切成分层 chunk，写入 `knowledge_chunks.json` 与 `knowledge_graph.json`。
 - 检索策略采用混合召回：关键词匹配 + 本地 embedding + 图谱边扩展 + 父块回填。

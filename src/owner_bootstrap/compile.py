@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
 
 from src.owner_bootstrap.ingest import (
-    BOOTSTRAP_DIR,
+    CANDIDATES_FILE,
     CORRECTIONS_FILE,
     LATEST_EVIDENCE_DB_PATH,
     LATEST_PROFILE_PATH,
@@ -90,21 +91,83 @@ def compile_owner_seed(profile: CognitiveProfile) -> str:
     )
 
 
+# --------------- 公开层脱敏工具 ---------------
+
+_PRIVATE_FACT_MARKERS = re.compile(
+    r"我在[^\s]{2,8}做了|我的[^\s]{2,6}公司|"
+    r"复购率|营收|收入|客单价|GMV|利润|"
+    r"我们公司|我公司|我老板|我同事|"
+    r"[一二三四五六七八九十\d]+万|[一二三四五六七八九十\d]+亿|"
+    r"我在[^\s]{2,6}[市省区县]"
+)
+
+_FIRST_PERSON_REPLACEMENTS = [
+    (re.compile(r"我们公司"), "团队"),
+    (re.compile(r"我公司"), "团队"),
+    (re.compile(r"我的"), "主用户的"),
+    (re.compile(r"我会"), "应当"),
+    (re.compile(r"我一般"), "通常"),
+    (re.compile(r"我(?=[觉更偏喜])"), "主用户"),
+]
+
+
+def _is_private_rule(rule: CognitiveRule) -> bool:
+    """判断规则是否包含不应出现在公开输出中的私人内容。"""
+    if rule.has_private_evidence:
+        return True
+    if _PRIVATE_FACT_MARKERS.search(rule.resolved_rule):
+        return True
+    return False
+
+
+def _desensitize_rule_text(text: str) -> str:
+    """将规则文本中的第一人称私人表达替换为通用表述。"""
+    result = text
+    for pattern, replacement in _FIRST_PERSON_REPLACEMENTS:
+        result = pattern.sub(replacement, result)
+    return result
+
+
+def _public_rules(rules: list[CognitiveRule], limit: int = 6) -> list[CognitiveRule]:
+    """过滤私人规则并脱敏文本，用于公开层输出。"""
+    filtered: list[CognitiveRule] = []
+    for rule in rules:
+        if _is_private_rule(rule):
+            continue
+        public_rule = CognitiveRule(
+            rule_id=rule.rule_id,
+            dimension=rule.dimension,
+            summary=_desensitize_rule_text(rule.summary),
+            declared_self=[],
+            observed_pattern=[],
+            resolved_rule=_desensitize_rule_text(rule.resolved_rule),
+            confidence=rule.confidence,
+            priority=rule.priority,
+            evidence=[],
+            metadata={},
+        )
+        filtered.append(public_rule)
+        if len(filtered) >= limit:
+            break
+    return filtered
+
+
 def compile_owner_public(profile: CognitiveProfile) -> str:
+    """编译面向客户的脱敏方法论，包含内容级过滤和第一人称替换。"""
     parts = [
         "# 主用户通用方法论",
         "",
         "> 面向所有用户的脱敏方法论摘要。仅保留可泛化的思维方式、决策规则和能力经验。",
         "",
-        _format_rules("通用价值排序", profile.value_hierarchy[:6]),
+        _format_rules("通用价值排序", _public_rules(profile.value_hierarchy, 6)),
         "",
-        _format_rules("通用推理模式", profile.reasoning_patterns[:6]),
+        _format_rules("通用推理模式", _public_rules(profile.reasoning_patterns, 6)),
         "",
-        _format_rules("通用决策策略", profile.decision_policies[:6]),
+        _format_rules("通用决策策略", _public_rules(profile.decision_policies, 6)),
         "",
-        _format_rules("通用知识能力", profile.knowledge_domains[:6]),
+        _format_rules("通用知识能力", _public_rules(profile.knowledge_domains, 6)),
         "",
-        _format_rules("可复用流程", profile.repeatable_playbooks[:6]),
+        _format_rules("可复用流程", _public_rules(profile.repeatable_playbooks, 6)),
     ]
     return inject_frontmatter(
         "\n".join(parts).strip() + "\n",
@@ -181,7 +244,7 @@ def record_candidate_cognitive_update(
         "content": content,
         "metadata": metadata or {},
     }
-    safe_append_jsonl(BOOTSTRAP_DIR / "candidates.jsonl", record)
+    safe_append_jsonl(CANDIDATES_FILE, record)
     record_learning_signal(
         "candidate_update",
         section,

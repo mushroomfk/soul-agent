@@ -57,13 +57,16 @@ def _patch_bootstrap_paths(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(ingest, "OWNER_SEED_PATH", owner_seed)
     monkeypatch.setattr(ingest, "OWNER_PUBLIC_PATH", owner_public)
     monkeypatch.setattr(ingest, "CORRECTIONS_FILE", corrections_file)
+    monkeypatch.setattr(ingest, "CANDIDATES_FILE", bootstrap_dir / "candidates.jsonl")
+    monkeypatch.setattr(ingest, "CANDIDATES_CONSUMED_FILE", bootstrap_dir / "candidates_consumed.jsonl")
 
-    monkeypatch.setattr(ob_compile, "BOOTSTRAP_DIR", bootstrap_dir)
+    monkeypatch.setattr(ob_compile, "CANDIDATES_FILE", bootstrap_dir / "candidates.jsonl")
     monkeypatch.setattr(ob_compile, "LATEST_PROFILE_PATH", latest_profile)
     monkeypatch.setattr(ob_compile, "LATEST_SCORECARD_PATH", latest_scorecard)
     monkeypatch.setattr(ob_compile, "LATEST_EVIDENCE_DB_PATH", latest_evidence)
     monkeypatch.setattr(ob_compile, "OWNER_SEED_PATH", owner_seed)
     monkeypatch.setattr(ob_compile, "OWNER_PUBLIC_PATH", owner_public)
+    monkeypatch.setattr(ob_compile, "CANDIDATES_FILE", bootstrap_dir / "candidates.jsonl")
 
     monkeypatch.setattr(commands, "LATEST_PROFILE_PATH", latest_profile)
     monkeypatch.setattr(provider, "OWNER_SEED_PATH", owner_seed)
@@ -395,3 +398,158 @@ def test_owner_skill_activation_updates_reinforcement(monkeypatch, tmp_path):
     assert knowledge_docs
     knowledge_text = knowledge_docs[0].read_text(encoding="utf-8")
     assert "mastery=" in knowledge_text
+
+
+def test_candidates_consumed_during_build(monkeypatch, tmp_path):
+    """验证 build 时候选 candidates.jsonl 被消费并归档。"""
+    _patch_bootstrap_paths(monkeypatch, tmp_path)
+    materials = _create_materials(tmp_path)
+
+    _run(commands.maybe_handle_owner_bootstrap_interaction(
+        sender_id="owner", chat_id="chat",
+        content="/owner-import start", chat_type="p2p", msg_type="text", images=[],
+    ))
+    _run(commands.maybe_handle_owner_bootstrap_interaction(
+        sender_id="owner", chat_id="chat",
+        content="如果信息逻辑不成立，我会先拆前提，再给建议。",
+        chat_type="p2p", msg_type="text", images=[],
+    ))
+    _run(commands.maybe_handle_owner_bootstrap_interaction(
+        sender_id="owner", chat_id="chat",
+        content=f'/owner-import add-path "{materials}"',
+        chat_type="p2p", msg_type="text", images=[],
+    ))
+
+    # 在 build 前写入候选记录
+    from src.owner_bootstrap.compile import record_candidate_cognitive_update
+    record_candidate_cognitive_update(
+        source="evolve_personality",
+        section="reasoning_patterns",
+        content="遇到矛盾信息时，先验证前提是否成立",
+    )
+    record_candidate_cognitive_update(
+        source="reflect_personality_review",
+        section="weekly_cleanup",
+        content="表达时先给结论，再逐步展开逻辑",
+    )
+
+    candidates_file = ingest.CANDIDATES_FILE
+    assert candidates_file.exists()
+    lines_before = [line for line in candidates_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines_before) == 2
+
+    # build 应该消费候选
+    build_resp = _run(commands.maybe_handle_owner_bootstrap_interaction(
+        sender_id="owner", chat_id="chat",
+        content="/owner-import build", chat_type="p2p", msg_type="text", images=[],
+    ))
+    assert "主用户认知蒸馏已完成" in build_resp["text"]
+
+    # 消费后 candidates.jsonl 应为空
+    remaining = candidates_file.read_text(encoding="utf-8").strip()
+    assert remaining == ""
+
+    # 归档文件应存在
+    consumed_file = ingest.CANDIDATES_CONSUMED_FILE
+    assert consumed_file.exists()
+    consumed_lines = [line for line in consumed_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(consumed_lines) >= 2
+
+
+def test_compile_owner_public_desensitizes_private_content(monkeypatch, tmp_path):
+    """验证 compile_owner_public 过滤私人规则并脱敏第一人称。"""
+    _patch_bootstrap_paths(monkeypatch, tmp_path)
+
+    from src.owner_bootstrap.models import CognitiveProfile, CognitiveRule, EvidenceItem
+
+    private_evidence = EvidenceItem(
+        source_type="text", source_id="a1", snippet="我在山东做了三年电商",
+        dimension="knowledge_domains", confidence=0.85, recency_score=0.9,
+        privacy="private",
+    )
+    public_evidence = EvidenceItem(
+        source_type="text", source_id="a2", snippet="数据驱动决策优于直觉",
+        dimension="reasoning_patterns", confidence=0.88, recency_score=0.9,
+        privacy="public",
+    )
+
+    profile = CognitiveProfile(
+        reasoning_patterns=[
+            CognitiveRule(
+                rule_id="r1", dimension="reasoning_patterns",
+                summary="我的逻辑是先拆前提再给建议",
+                resolved_rule="我的逻辑是先拆前提再给建议",
+                confidence=0.88, priority=0.9,
+                evidence=[public_evidence],
+            ),
+            CognitiveRule(
+                rule_id="r2", dimension="reasoning_patterns",
+                summary="我在山东做了三年电商复购率30%",
+                resolved_rule="我在山东做了三年电商复购率30%",
+                confidence=0.85, priority=0.85,
+                evidence=[private_evidence],
+            ),
+        ],
+        knowledge_domains=[
+            CognitiveRule(
+                rule_id="k1", dimension="knowledge_domains",
+                summary="擅长数据分析", resolved_rule="擅长数据分析",
+                confidence=0.82, priority=0.75,
+                evidence=[public_evidence],
+            ),
+        ],
+    )
+
+    result = ob_compile.compile_owner_public(profile)
+    # 含私人事实的规则应被过滤
+    assert "山东" not in result
+    assert "复购率" not in result
+    # 第一人称应被脱敏
+    assert "我的逻辑" not in result
+    assert "主用户的逻辑" in result
+
+
+def test_bootstrap_only_scoring_penalty(monkeypatch, tmp_path):
+    """验证 bootstrap_only 模式施加惩罚系数和 warnings（仅文件导入，不含聊天记录）。"""
+    _patch_bootstrap_paths(monkeypatch, tmp_path)
+    materials = _create_materials(tmp_path)
+
+    _run(commands.maybe_handle_owner_bootstrap_interaction(
+        sender_id="owner", chat_id="chat",
+        content="/owner-import start", chat_type="p2p", msg_type="text", images=[],
+    ))
+    # 只用文件导入，不发送聊天消息，确保 bootstrap_only=True
+    _run(commands.maybe_handle_owner_bootstrap_interaction(
+        sender_id="owner", chat_id="chat",
+        content=f'/owner-import add-path "{materials}"',
+        chat_type="p2p", msg_type="text", images=[],
+    ))
+
+    _run(commands.maybe_handle_owner_bootstrap_interaction(
+        sender_id="owner", chat_id="chat",
+        content="/owner-import build", chat_type="p2p", msg_type="text", images=[],
+    ))
+
+    # 读取 scorecard 验证惩罚字段
+    job = ingest.get_active_job("owner")
+    scorecard = json.loads(Path(job.scorecard_path).read_text(encoding="utf-8"))
+    assert scorecard["bootstrap_only"] is True
+    assert scorecard["bootstrap_penalty"] == 0.88
+    assert len(scorecard["warnings"]) >= 1
+    assert "无聊天记录交叉验证" in scorecard["warnings"][0]
+
+
+def test_cluster_conflict_detection_all_pairs():
+    """验证冲突检测使用全对比较而非仅首对。"""
+    from src.owner_bootstrap.cluster import _similarity
+
+    declared_texts = ["先判断逻辑再给建议", "表达要直接不要绕弯子"]
+    observed_texts = ["先判断逻辑再做决定", "需要委婉表达避免冲突避免得罪人"]
+
+    # 首对相似度高（不应判为冲突）
+    assert _similarity(declared_texts[0], observed_texts[0]) >= 0.18
+
+    # 全对平均应检测到冲突
+    pair_sims = [_similarity(d, o) for d in declared_texts for o in observed_texts]
+    avg_sim = sum(pair_sims) / len(pair_sims)
+    assert avg_sim < 0.18

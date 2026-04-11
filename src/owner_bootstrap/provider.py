@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from src.config import is_primary_sender_id
@@ -27,10 +28,10 @@ class OwnerCognitionProvider(ContextProvider):
         if not target.exists():
             return None
 
-        text = target.read_text(encoding="utf-8").strip()
+        text = (await asyncio.to_thread(target.read_text, encoding="utf-8")).strip()
         if not text:
             return None
-        knowledge_summary = load_owner_knowledge_summary()
+        knowledge_summary = await asyncio.to_thread(load_owner_knowledge_summary)
         knowledge_block = ""
         if knowledge_summary and is_primary_sender_id(ctx.sender_id):
             knowledge_block = f"\n\n## 主用户专业知识库\n\n{knowledge_summary}"
