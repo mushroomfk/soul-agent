@@ -162,3 +162,12 @@
 - 已实现知识命中链路：`owner_knowledge.md / knowledge/*.md / owner_* skills` 会被切成分层 chunk，写入 `knowledge_chunks.json` 与 `knowledge_graph.json`。
 - 检索策略采用混合召回：关键词匹配 + 本地 embedding + 图谱边扩展 + 父块回填。
 - 查询模式分为 `global / local / skill`，分别偏向摘要块、领域块和技能块。
+- 中文查询会先做智能归一化：连接词切分 + 中文短语滑窗 token + ASCII 词保留，降低“小红书运营 / 数据复盘 / 选题框架”这类自然短语被切坏后的漏召回。
+- 召回打分采用“相关性优先，先验后置”：
+  - 先计算 `lexical / semantic / link_match` 三类相关性信号
+  - 只有达到最小信号阈值，才允许叠加 `doc_type / level / confidence` 先验
+  - 没有实质相关性时，chunk 不得仅靠先验进入 top-k，避免误命中
+- 当前知识命中链的验收口径：
+  - 相关问题必须命中对应 domain / skill chunk
+  - 明显无关问题必须返回空结果或只走常驻认知底座，不得强行召回知识块
+  - 技能型问题优先返回 `owner_*` 技能块，再由父块回填补全上下文
