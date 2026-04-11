@@ -610,7 +610,7 @@ def record_skill_activation(skill_name: str, *, sender_id: str) -> None:
     safe_write_json(SKILL_REINFORCEMENT_PATH, state)
     profile = _load_latest_profile()
     if profile is not None:
-        knowledge_paths = sorted(KNOWLEDGE_DIR.glob("*.md"))
+        knowledge_paths = _write_knowledge_docs(profile, state)
         safe_write_text(
             OWNER_KNOWLEDGE_SUMMARY_PATH,
             _render_knowledge_summary(profile, state, knowledge_paths),

@@ -360,3 +360,8 @@ def test_owner_skill_activation_updates_reinforcement(monkeypatch, tmp_path):
     updated = json.loads(reinforcement.SKILL_REINFORCEMENT_PATH.read_text(encoding="utf-8"))
     assert updated["skills"][skill_name]["usage_count"] == 1
     assert updated["skills"][skill_name]["stage"] in {"practice", "reinforced", "mastered"}
+
+    knowledge_docs = sorted((tmp_path / "memory" / "owner_bootstrap" / "knowledge").glob("*.md"))
+    assert knowledge_docs
+    knowledge_text = knowledge_docs[0].read_text(encoding="utf-8")
+    assert "mastery=" in knowledge_text
