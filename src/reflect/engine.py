@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 from datetime import date, timedelta
 
 from src.config import llm_config, memory_config, list_user_ids
@@ -14,7 +13,7 @@ from src.memory.episodic import get_recent_notes
 from src.memory.dreaming import get_recent_dream_summary
 from src.memory.procedural import read_strategies, update_strategy
 from src.memory.emotional import read_profile, update_profile
-from src.growth.stage import detect_stage, get_current_stage_label
+from src.growth.stage import get_current_stage_label
 from src.utils.logger import logger
 
 
@@ -143,20 +142,17 @@ async def daily_reflect_all_users() -> None:
         await _daily_soul_weight_update()
         return
 
-    # 收集所有用户的反思结果
+    # 收集所有用户的反思结果，每个用户独立提取目标
     all_results: list[str] = []
     for uid in user_ids:
         try:
             result = await daily_reflect(user_id=uid)
             if result:
                 all_results.append(result)
+                # 每个用户从自己的反思中独立提取目标（per-user goals.json）
+                _extract_and_save_goals_daily_per_user(result, uid)
         except Exception as e:
             logger.error(f"日反思异常 (user={uid}): {e}")
-
-    # 全局操作 1：合并所有反思结果，统一提取短期目标（一天一次）
-    if all_results:
-        combined = "\n\n".join(all_results)
-        _extract_and_save_goals_daily(combined)
 
     # 全局操作 2：情绪权重微调（一天一次，不分用户）
     await _daily_soul_weight_update()
@@ -281,13 +277,10 @@ async def weekly_reflect_all_users() -> None:
                 result = await weekly_reflect(user_id=uid)
                 if result:
                     all_results.append(result)
+                    # 每个用户独立提取下周目标（per-user goals.json）
+                    _extract_and_save_goals_weekly_per_user(result, uid)
             except Exception as e:
                 logger.error(f"周反思异常 (user={uid}): {e}")
-
-    # 全局操作 1：合并所有周反思，统一提取下周目标
-    if all_results:
-        combined = "\n\n".join(all_results)
-        _extract_and_save_goals_weekly(combined)
 
     # 全局操作 2：personality 精简 + 灵魂结构审视（一周一次）
     await _weekly_personality_review()
@@ -405,6 +398,49 @@ def _extract_and_save_goals_weekly(reflection: str) -> None:
     ]
     set_goals_from_reflection(short_term=short)
     logger.debug(f"周反思已更新下周目标: {len(short)} 条")
+
+
+def _extract_and_save_goals_daily_per_user(reflection: str, user_id: str) -> None:
+    """从日反思中为指定用户独立提取短期目标（per-user goals.json）"""
+    from src.mind.goals import (
+        load_user_goals, save_user_goals, _expire_stale_goals, _ensure_goal_item,
+    )
+    goals = load_user_goals(user_id)
+    short = list(goals.get("short_term", []))
+
+    _expire_stale_goals({"short_term": short})
+    short = [g for g in short if isinstance(g, dict) and g.get("progress") in ("未开始", "进行中")]
+
+    new_contents = _extract_goal_bullets(reflection, "短期目标建议")
+    if not new_contents and not short:
+        return
+
+    if new_contents:
+        short = short[-2:]
+        for c in new_contents[:3]:
+            short.append(_ensure_goal_item({
+                "content": c,
+                "progress": "进行中",
+            }))
+    goals["short_term"] = short[-5:]
+    save_user_goals(user_id, goals)
+    logger.info(f"日反思已更新用户目标 (user={user_id[:12]}...): 活跃 {len(short)} 条, 新增 {len(new_contents)} 条")
+
+
+def _extract_and_save_goals_weekly_per_user(reflection: str, user_id: str) -> None:
+    """从周反思中为指定用户独立提取下周目标（per-user goals.json）"""
+    from src.mind.goals import save_user_goals, load_user_goals, _ensure_goal_item
+
+    new_contents = _extract_goal_bullets(reflection, "下周目标")
+    if not new_contents:
+        return
+    goals = load_user_goals(user_id)
+    goals["short_term"] = [
+        _ensure_goal_item({"content": c, "progress": "未开始"})
+        for c in new_contents[:5]
+    ]
+    save_user_goals(user_id, goals)
+    logger.debug(f"周反思已更新用户下周目标 (user={user_id[:12]}...): {len(new_contents)} 条")
 
 
 def _extract_and_save_user_state(reflection: str, d: date, *, user_id: str | None = None) -> None:
@@ -591,6 +627,22 @@ async def _weekly_personality_review() -> None:
         generator="reflect_engine",
         extra={"review_type": "weekly_cleanup"},
     )
+    try:
+        from src.owner_bootstrap.compile import (
+            is_owner_bootstrap_active,
+            record_candidate_cognitive_update,
+        )
+        if is_owner_bootstrap_active():
+            record_candidate_cognitive_update(
+                source="reflect_personality_review",
+                section="weekly_cleanup",
+                content=result,
+                metadata={"writer": "reflect.engine"},
+            )
+            logger.info("主用户底座已启用，周度 personality 整理写入候选区")
+            return
+    except Exception:
+        pass
     from src.utils.safe_io import safe_write_text
     safe_write_text(personality_path, result_with_meta)
     logger.info(f"周度规则整理完成: {bullet_count} → {new_bullet_count} 条")
@@ -665,10 +717,14 @@ async def _daily_soul_weight_update() -> None:
             logger.debug("今日无对话记录，跳过 base_weight 更新")
             return
 
-    # 从当前 mind_state 获取活跃情绪（日反思在情绪更新之后运行，此时已是今日最终情绪）
-    from src.mind.state import get_emotion
-    current_emotion = get_emotion()
-    active_emotions = {current_emotion.get("primary", ""), current_emotion.get("secondary", "")}
+    # 从主用户的 per-user 情绪获取活跃情绪（不受客人对话干扰）
+    from src.mind.state import get_user_emotion
+    from src.config import PRIMARY_SENDER_IDS
+    active_emotions: set[str] = set()
+    for pid in PRIMARY_SENDER_IDS:
+        emotion = get_user_emotion(pid)
+        active_emotions.add(emotion.get("primary", ""))
+        active_emotions.add(emotion.get("secondary", ""))
     active_emotions.discard("")
 
     if not active_emotions:

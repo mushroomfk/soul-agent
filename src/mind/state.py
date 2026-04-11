@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from src.config import memory_config
+from src.config import memory_config, get_user_dir
 from src.utils.logger import logger
 
 # 心智状态文件路径
@@ -203,8 +203,49 @@ def update_goals(short_term: list[dict] | None = None, long_term: list[dict] | N
 
 
 def get_emotion() -> dict[str, Any]:
-    """获取当前情绪"""
+    """获取全局情绪（仅用于 soul_weight 等全局操作，聊天请用 get_user_emotion）"""
     return load_mind_state().get("emotion", DEFAULT_STATE["emotion"])
+
+
+# ── per-user 情绪（用户间互不影响） ──────────────────
+
+
+def _user_emotion_file(user_id: str) -> Path:
+    """获取用户专属情绪文件路径"""
+    return get_user_dir(user_id) / "emotion.json"
+
+
+def update_user_emotion(
+    user_id: str, primary: str, intensity: float = 0.6, secondary: str = "calm",
+) -> None:
+    """更新指定用户的情绪状态（per-user 隔离，不影响其他用户）"""
+    if not user_id:
+        return
+    emotion_data = {
+        "primary": primary,
+        "intensity": max(0.0, min(1.0, intensity)),
+        "secondary": secondary,
+        "updated_at": datetime.now().isoformat(),
+    }
+    try:
+        from src.utils.safe_io import safe_write_json
+        safe_write_json(_user_emotion_file(user_id), emotion_data)
+    except Exception as e:
+        logger.warning(f"保存用户情绪失败 (user={user_id}): {e}")
+
+
+def get_user_emotion(user_id: str) -> dict[str, Any]:
+    """获取指定用户的情绪（per-user 隔离）。不存在则返回默认"""
+    if not user_id:
+        return DEFAULT_STATE["emotion"].copy()
+    path = _user_emotion_file(user_id)
+    if not path.exists():
+        return DEFAULT_STATE["emotion"].copy()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data
+    except Exception:
+        return DEFAULT_STATE["emotion"].copy()
 
 
 def get_mode() -> dict[str, Any]:

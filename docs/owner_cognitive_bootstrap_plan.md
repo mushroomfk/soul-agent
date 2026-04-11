@@ -1,0 +1,148 @@
+# 主用户认知蒸馏与复刻底座实施方案
+
+## 目标
+
+- 在现有图图架构上增加“主用户认知底座”，让 Bot 学会主用户的价值排序、推理路径、决策规则、表达习惯和稳定技能。
+- 外层身份不切换，内核判断显著向主用户靠拢。
+- V1 支持：文本、聊天记录、`md/txt/json/jsonl/docx/pdf`、图片/截图。音视频留到 V2。
+
+## 核心原则
+
+- 结构化蒸馏的核心是认知建模，不是资料摘要。
+- 优先保证“像你判断”，其次保证“像你表达”。
+- 冲突采用混合裁决：
+  - 显式纠偏最高
+  - 跨场景高重复行为证据次之
+  - 单次表达和低置信总结最低
+- 客户侧只继承脱敏后的通用方法论，不继承主用户私人表达和私人事实。
+
+## 结构化模型
+
+- `CognitiveProfile`
+  - `identity`
+  - `value_hierarchy[]`
+  - `reasoning_patterns[]`
+  - `decision_policies[]`
+  - `style_surface[]`
+  - `knowledge_domains[]`
+  - `repeatable_playbooks[]`
+  - `anti_patterns[]`
+  - `uncertainties[]`
+- `EvidenceItem`
+  - `source_type`
+  - `source_id`
+  - `snippet`
+  - `dimension`
+  - `confidence`
+  - `recency_score`
+  - `privacy`
+- 认知规则保留三态：
+  - `declared_self`
+  - `observed_pattern`
+  - `resolved_rule`
+
+## 导入命令
+
+- `/owner-import start`
+- `/owner-import add-path <absolute_path>`
+- `/owner-import build`
+- `/owner-import apply`
+- `/owner-import status`
+- `/owner-import cancel`
+- `/owner-correct <free text>`
+
+## 蒸馏流程
+
+1. `collecting`
+2. `parsing`
+3. `atomizing`
+4. `clustering`
+5. `synthesizing`
+6. `scoring`
+7. `applied / failed`
+
+### 解析器
+
+- `txt/md/json/jsonl`：直接解析
+- `docx`：`python-docx`
+- `pdf`：`pymupdf`
+  - 优先抽文本
+  - 无文本页转图片后作为图像素材
+- `image`：复用现有视觉分析能力，默认可离线降级为文件名级别素材
+
+### 五段蒸馏链
+
+1. `Normalization`
+2. `Atomic Extraction`
+3. `Cross-Source Clustering`
+4. `Cognitive Synthesis`
+5. `Prompt Compilation`
+
+## 评分口径
+
+- 维度：
+  - `reasoning_match`
+  - `decision_match`
+  - `value_match`
+  - `style_match`
+  - `fact_consistency`
+- 权重：
+  - `0.30 / 0.30 / 0.20 / 0.10 / 0.10`
+- `apply` 门槛：
+  - 总分 `>= 0.62`
+  - `reasoning_match >= 0.55`
+  - `decision_match >= 0.55`
+  - `fact_consistency >= 0.50`
+
+## 运行时接入
+
+- 新增 `OwnerCognitionProvider`
+- 注入顺序：
+  1. `persona`
+  2. `owner_cognition`
+  3. `time_awareness`
+  4. `growth_stage`
+  5. `mind_state`
+  6. `goals`
+  7. `user_profile`
+  8. `strategies`
+  9. `evolution_bridge`
+  10. `skills`
+  11. `episodic`
+  12. `semantic`
+
+## 稳定产物
+
+- `soul/owner_seed.md`
+- `soul/owner_public.md`
+- `memory/owner_bootstrap/latest_profile.json`
+- `memory/owner_bootstrap/latest_scorecard.json`
+- `memory/owner_bootstrap/evidence.sqlite3`
+- `memory/owner_bootstrap/corrections.jsonl`
+
+## 保护策略
+
+- 当主用户认知底座启用后：
+  - `evolve` 对 personality 的写入改进候选区
+  - `reflect` 对 personality 的整理改写入候选区
+  - `procedural` 对 strategies 的写入改写入候选区
+- 稳定认知层只允许通过：
+  - `/owner-import apply`
+  - `/owner-correct`
+
+## 测试要求
+
+- 命令权限
+- 文件解析
+- 认知建模
+- 运行时注入
+- 纠偏链路
+- `pytest`
+- `compileall`
+- `ruff`
+
+## 当前实现说明
+
+- 已实现可离线运行的启发式蒸馏主链。
+- 通过 `OWNER_BOOTSTRAP_USE_LLM=true` 可开启模型增强抽取。
+- 默认情况下，本地测试不会依赖外部模型调用。

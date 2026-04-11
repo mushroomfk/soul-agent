@@ -55,7 +55,7 @@ class SoulDeps:
 
 def _dynamic_system_prompt(ctx: RunContext[SoulDeps]) -> str:
     """从 deps 读取 Pipeline 组装好的 system_prompt"""
-    return ctx.deps.system_prompt or "你是一个 AI 助手，请在 soul/persona.md 中定义你的人设。"
+    return ctx.deps.system_prompt or "你叫图图，是一只法斗犬，用户的搭子和伙伴。"
 
 
 async def _remember_tool(ctx: RunContext[SoulDeps], content: str) -> str:
@@ -747,7 +747,7 @@ async def run_with_context(ctx: ChatContext) -> None:
 
     agent = _get_agent()
     deps = SoulDeps(
-        system_prompt=ctx.system_prompt or "你是一个 AI 助手，请在 soul/persona.md 中定义你的人设。",
+        system_prompt=ctx.system_prompt or "你叫图图，是一只法斗犬，用户的搭子和伙伴。",
         images=ctx.images,
         videos=getattr(ctx, "videos", []),
         chat_id=ctx.chat_id,

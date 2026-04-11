@@ -90,21 +90,32 @@ def get_recent_research_summary(hours: int = 24, max_items: int = 3) -> str:
 
 class EvolutionBridgeProvider(ContextProvider):
     """
-    将最近进化成果注入 system_prompt，让模型感知自己的成长。
+    将进化成果注入 system_prompt，让模型感知自己的成长。
+    - 主用户：完整进化日志（24h 事件 + 研究发现）
+    - 客户：仅研究发现（通用知识，不含主用户互动信号）
     """
 
     def __init__(self):
         super().__init__(key="evolution_bridge", strategy=ContextStrategy.REPLACE)
 
     async def provide(self, ctx: "ChatContext") -> str | None:
+        from src.config import is_primary_sender_id
+
+        if is_primary_sender_id(ctx.sender_id):
+            # 主用户：完整进化日志
+            return self._full_summary()
+
+        # 客户：仅研究发现（通用知识，不暴露主用户互动信号）
+        return self._research_only_summary()
+
+    def _full_summary(self) -> str | None:
+        """主用户：完整进化日志（24h 事件 + 研究发现）"""
         parts: list[str] = []
 
-        # 最近 24h 进化事件
         evolve_summary = get_recent_evolution_summary(hours=24, max_items=5)
         if evolve_summary:
             parts.append(f"### 你最近的成长（24h 内的进化记录）\n{evolve_summary}")
 
-        # 最近的研究内化
         research_summary = get_recent_research_summary(hours=48, max_items=3)
         if research_summary:
             parts.append(f"### 你最近的研究发现\n{research_summary}")
@@ -118,5 +129,18 @@ class EvolutionBridgeProvider(ContextProvider):
             "在对话中如果自然相关，可以提及你的新认知——"
             "但不要刻意炫耀，像朋友自然分享新想法一样。"
         )
-
         return header + "\n\n" + "\n\n".join(parts)
+
+    def _research_only_summary(self) -> str | None:
+        """客户：仅研究发现（通用知识，安全共享）"""
+        research_summary = get_recent_research_summary(hours=48, max_items=3)
+        if not research_summary:
+            return None
+
+        header = (
+            "## 你最近的研究发现\n"
+            "以下是你最近自主学习到的新知识。"
+            "在对话中如果自然相关，可以提及——"
+            "但不要刻意炫耀，像朋友自然分享新想法一样。"
+        )
+        return header + "\n\n" + research_summary

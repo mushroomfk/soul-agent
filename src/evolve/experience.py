@@ -79,7 +79,7 @@ async def distill_daily() -> int:
         count = 0
         for p in principles:
             if isinstance(p, str) and p.strip():
-                append_realtime_strategy(p.strip())
+                append_realtime_strategy(p.strip(), public=True)
                 log_evolve("experience_distill", p.strip(), "daily_distill")
                 count += 1
 

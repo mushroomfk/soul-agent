@@ -30,7 +30,7 @@ echo "=========================================="
 # 通用排除项（不传到服务器的文件）
 # memory/ 永远不同步，服务器记忆是 Bot 的，不允许覆盖
 EXCLUDE_ARGS=(
-    --exclude 'memory'
+    --exclude '/memory'
     --exclude '.venv'
     --exclude '__pycache__'
     --exclude '*.pyc'

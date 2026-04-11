@@ -25,6 +25,7 @@ class Signal:
     context: str
     timestamp: str
     urgency: float  # 0.0-1.0，urgent 类型 >= 0.8
+    sender_id: str = ""  # 产生该信号的用户 ID，用于区分主用户与客户
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -62,6 +63,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
     user_msg = (ctx.user_message or "").strip()
     reply = (ctx.reply or "").strip()
     tools_used = getattr(ctx, "tools_used", []) or []
+    sid = getattr(ctx, "sender_id", "") or ""
     signals: list[Signal] = []
 
     # --- error: 工具调用失败 / 回复含失败关键词 ---
@@ -74,6 +76,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
                 type="error", source="realtime",
                 detail=f"回复含失败关键词: {hint}",
                 context=reply[:100], timestamp=now, urgency=0.4,
+                sender_id=sid,
             ))
             break
 
@@ -83,6 +86,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
             type="error", source="realtime",
             detail=f"工具调用异常: {tools_used}",
             context=user_msg[:100], timestamp=now, urgency=0.5,
+            sender_id=sid,
         ))
 
     # --- success: 用户正面反馈 ---
@@ -92,6 +96,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
                 type="success", source="realtime",
                 detail=f"用户正面反馈: {kw}",
                 context=user_msg[:100], timestamp=now, urgency=0.0,
+                sender_id=sid,
             ))
             break
 
@@ -102,6 +107,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
             type="tool_combo", source="realtime",
             detail=f"工具组合: {combo}",
             context=user_msg[:80], timestamp=now, urgency=0.0,
+            sender_id=sid,
         ))
 
     # --- user_need: 用户隐含需求 ---
@@ -111,6 +117,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
                 type="user_need", source="realtime",
                 detail=f"用户需求暗示: {kw}",
                 context=user_msg[:100], timestamp=now, urgency=0.1,
+                sender_id=sid,
             ))
             break
 
@@ -121,6 +128,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
                 type="urgent", source="realtime",
                 detail=f"用户否定: {kw}",
                 context=user_msg[:100], timestamp=now, urgency=0.9,
+                sender_id=sid,
             ))
             break
 
@@ -133,6 +141,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
                 detail="连续 2 轮 error",
                 context=f"上轮: {last.get('detail', '')[:50]}",
                 timestamp=now, urgency=0.85,
+                sender_id=sid,
             ))
 
     # --- pattern: 近 5 条信号中同类型 >= 4 条（行为重复） ---
@@ -146,6 +155,7 @@ def extract_realtime(ctx: "ChatContext", recent_signals: list[dict]) -> list[Sig
                 detail=f"行为模式: 近 5 轮信号 {most_common_count}/{5} 为 {most_common_type}",
                 context=f"重复信号类型: {most_common_type}",
                 timestamp=now, urgency=0.1,
+                sender_id=sid,
             ))
 
     return signals

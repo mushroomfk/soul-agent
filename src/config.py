@@ -174,6 +174,8 @@ class MemoryConfig:
     daily_dir: Path = MEMORY_DIR / "daily"
     memory_file: Path = MEMORY_DIR / "MEMORY.md"
     strategies_file: Path = MEMORY_DIR / "strategies.md"
+    # 公共策略库（脱敏后的通用洞察，对所有用户可见）
+    strategies_public_file: Path = MEMORY_DIR / "strategies_public.md"
     # Mem0 本地存储目录（本地模式无需 API Key）
     mem0_storage_path: Path = MEMORY_DIR / "mem0_data"
     # 多用户目录
@@ -332,7 +334,7 @@ def load_soul_persona() -> str:
     if persona_path.exists():
         parts.append(persona_path.read_text(encoding="utf-8").strip())
     else:
-        parts.append("你是一个 AI 助手，请在 soul/persona.md 中定义你的人设。")
+        parts.append("你叫图图，是一只法斗犬，用户的搭子和伙伴。")
     # 合并自主形成的性格特质（若文件存在且有实质内容）
     if personality_path.exists():
         personality = personality_path.read_text(encoding="utf-8").strip()

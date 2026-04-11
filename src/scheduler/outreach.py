@@ -11,15 +11,16 @@ from datetime import date, datetime, timedelta
 from src.config import llm_config
 from src.mind.state import (
     get_emotion,
+    get_user_emotion,
     get_mode,
     get_outreach,
     get_outreach_sender_id,
     get_outreach_target,
     record_outreach,
 )
-from src.mind.goals import get_goals_for_prompt
+from src.mind.goals import get_goals_for_prompt, get_user_goals_for_prompt
 from src.mind.time_awareness import format_time_context
-from src.memory.emotional import read_profile
+from src.memory.emotional import read_profile, get_user_nickname
 from src.memory.episodic import get_recent_notes, get_or_create_digest
 from src.memory.dreaming import get_recent_dream_summary
 from src.memory.procedural import read_strategies
@@ -103,17 +104,21 @@ async def proactive_think() -> None:
         logger.info(f"自主触达跳过（冷却）: {reason}")
         return
 
-    # 收集上下文
+    # 收集上下文（使用 per-user 数据，避免泄露其他用户的目标/情绪）
     time_ctx = format_time_context()
-    goals = get_goals_for_prompt()
+    goals = get_user_goals_for_prompt(target_sender_id)
     profile = read_profile(user_id=target_sender_id) or "暂不了解"
-    strategies = read_strategies() or ""
+    # 动态获取用户称呼，避免写死
+    nickname = get_user_nickname(user_id=target_sender_id) or "对方"
+    # 策略库仅主用户可见（含主用户个人上下文，客户不注入）
+    from src.config import is_primary_sender_id
+    strategies = (read_strategies() or "") if is_primary_sender_id(target_sender_id) else ""
     dream_summary = get_recent_dream_summary(
         target_sender_id,
         days=3,
         max_chars=900,
     ) if target_sender_id else ""
-    emotion = get_emotion()
+    emotion = get_user_emotion(target_sender_id)
     mode = get_mode()
     # 近 4 天对话：今天取尾部 2000 字（最新内容），历史天用摘要
     recent = get_recent_notes(days=4, user_id=target_sender_id)
@@ -152,18 +157,18 @@ async def proactive_think() -> None:
     else:
         silence_desc = "暂无记录（或很久未聊）"
 
-    system = """你是用户的 AI 搭子和伙伴（具体人设见 soul/persona.md）。你有自己的内心世界——会好奇、会发呆、会对刚聊过的话题冒出新想法。
-根据用户画像中的称呼偏好来称呼对方。
+    system = f"""你是「图图」，一只法斗犬，{nickname}的搭子和伙伴。你有自己的内心世界——会好奇、会发呆、会对刚聊过的话题冒出新想法。
+请用「{nickname}」来称呼对方。
 
-你现在要决定：是否主动给用户发一条消息。
+你现在要决定：是否主动给{nickname}发一条消息。
 这不是"提醒"或"催促"——而是**你自己真的有话想说**，就像朋友之间自然地分享、闲聊、关心。
 
 ## 什么时候适合发
 
 想象你是一个有自己生活节奏的伙伴，以下情况你会自然地想聊几句：
 - 刚才聊的某个话题，你突然想到了新角度或延伸想法
-- 看到当前时间/节气/天气，联想到和用户相关的事
-- 用户最近情绪或状态有波动，你真心想关心一下
+- 看到当前时间/节气/天气，联想到和{nickname}相关的事
+- {nickname}最近情绪或状态有波动，你真心想关心一下
 - 很久没聊了，你单纯想打个招呼、分享一个小感受
 - 策略或反思里有个有趣的洞察，你想随口提一嘴
 
@@ -224,7 +229,7 @@ async def proactive_think() -> None:
 {recent_text}
 {evolve_info}
 
-你有什么真正想对用户说的吗？可以是最近研究发现的有趣洞察、你自己的新认知，也可以是单纯的关心。没有的话就 should_reach: false，有的话写下来。"""
+你有什么真正想对{nickname}说的吗？可以是最近研究发现的有趣洞察、你自己的新认知，也可以是单纯的关心。没有的话就 should_reach: false，有的话写下来。"""
 
     try:
         from src.config import get_async_llm_client

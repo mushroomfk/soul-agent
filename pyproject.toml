@@ -11,6 +11,8 @@ dependencies = [
     "mem0ai",
     "lark-oapi",
     "python-dotenv",
+    "python-docx",
+    "pymupdf",
     "loguru",
     "apscheduler",
     "google-genai",

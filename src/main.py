@@ -17,12 +17,17 @@ from src.channels.weixin_binding import (
     is_weixin_bind_command,
     maybe_handle_weixin_bind_command,
 )
+from src.owner_bootstrap.commands import (
+    is_owner_bootstrap_command,
+    maybe_handle_owner_bootstrap_interaction,
+)
 from src.config import PRIMARY_SENDER_IDS, channel_config, weixin_config
 from src.memory.context_provider import ContextRegistry
 from src.memory.episodic import EpisodicProvider, append_note
 from src.memory.emotional import UserProfileProvider, try_extract_milestone_from_reply, append_milestone
 from src.memory.procedural import StrategiesProvider
 from src.memory.persona_provider import PersonaProvider
+from src.owner_bootstrap.provider import OwnerCognitionProvider
 from src.memory.semantic import SemanticProvider
 from src.skills.provider import SkillContextProvider
 from src.skills.loader import skill_registry
@@ -45,7 +50,7 @@ def _is_unknown_slash_command(content: str) -> bool:
     normalized = _normalize_command_text(content)
     if not normalized.startswith("/"):
         return False
-    return not is_weixin_bind_command(normalized)
+    return not is_weixin_bind_command(normalized) and not is_owner_bootstrap_command(normalized)
 
 
 def _create_pipeline() -> ChatPipeline:
@@ -56,6 +61,8 @@ def _create_pipeline() -> ChatPipeline:
     # 按优先级注册 Context Provider
     # 1. 人设（最高优先级，定义 Bot 身份）
     registry.register(PersonaProvider())
+    # 1.5 主用户认知底座（高优先级，主用户判断逻辑先验）
+    registry.register(OwnerCognitionProvider())
     # 2. 实时时间感知（当前日期、星期、时段、节日）
     registry.register(TimeAwarenessProvider())
     # 3. 成长阶段（根据互动深度注入不同行为风格）
@@ -254,6 +261,17 @@ async def handle_message(
     )
     if command_result is not None:
         return command_result
+
+    owner_result = await maybe_handle_owner_bootstrap_interaction(
+        sender_id=sender_id,
+        chat_id=chat_id,
+        content=content,
+        chat_type=chat_type,
+        msg_type=msg_type,
+        images=images or [],
+    )
+    if owner_result is not None:
+        return owner_result
 
     if _is_unknown_slash_command(content):
         return {

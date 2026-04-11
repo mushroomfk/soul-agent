@@ -12,10 +12,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from src.config import memory_config, list_user_ids, get_user_dir
+from src.config import get_user_dir, is_primary_sender_id
 from src.memory.context_provider import ContextProvider, ContextStrategy
-from src.memory.emotional import read_profile, _get_section, update_profile
-from src.memory.episodic import get_recent_notes
+from src.memory.emotional import _get_section, update_profile
 from src.utils.logger import logger
 
 if TYPE_CHECKING:
@@ -29,6 +28,7 @@ _cached_milestones: int = 0
 _cache_msg_counter: int = 0       # 消息计数器
 _CACHE_INTERVAL: int = 10         # 每 10 条消息重新检测（最小阶段门槛也是 10）
 _last_saved_stage: str = ""       # 上次写入 MEMORY.md 的阶段值（跨请求持久）
+_user_saved_stages: dict[str, str] = {}  # 按用户跟踪已写入的阶段
 
 
 class GrowthStage(str, Enum):
@@ -112,29 +112,20 @@ STAGE_PROFILES: list[StageProfile] = [
 
 def _count_conversations() -> int:
     """
-    统计所有用户的总对话轮次（通过 episodic 日记行数估算）。
-    扫描 memory/users/*/daily/ 下所有文件，以便所有用户的交互都促进 Bot 成长。
-    如果多用户目录存在，则跳过旧 memory/daily/ 避免与迁移数据双重计数。
+    统计主用户的对话轮次 — Bot 的成长由主用户的互动驱动。
+    只扫描 PRIMARY_SENDER_IDS 对应用户的 daily/ 目录，
+    其他用户（客人）的对话不影响 Bot 核心成长阶段。
     """
+    from src.config import PRIMARY_SENDER_IDS
     total = 0
     try:
-        user_ids = list_user_ids()
-        if user_ids:
-            # 多用户模式：仅扫描用户目录
-            for uid in user_ids:
-                daily_dir = get_user_dir(uid) / "daily"
-                if not daily_dir.exists():
-                    continue
-                for f in daily_dir.glob("*.md"):
-                    content = f.read_text(encoding="utf-8")
-                    total += len([line for line in content.splitlines() if line.strip().startswith("- ")])
-        else:
-            # 兼容：无用户目录时扫描旧路径
-            legacy_dir = memory_config.daily_dir
-            if legacy_dir.exists():
-                for f in legacy_dir.glob("*.md"):
-                    content = f.read_text(encoding="utf-8")
-                    total += len([line for line in content.splitlines() if line.strip().startswith("- ")])
+        for primary_id in PRIMARY_SENDER_IDS:
+            daily_dir = get_user_dir(primary_id) / "daily"
+            if not daily_dir.exists():
+                continue
+            for f in daily_dir.glob("*.md"):
+                content = f.read_text(encoding="utf-8")
+                total += len([l for l in content.splitlines() if l.strip().startswith("- ")])
     except Exception as e:
         logger.warning(f"统计对话轮次失败: {e}")
     return total
@@ -142,22 +133,36 @@ def _count_conversations() -> int:
 
 def _count_milestones() -> int:
     """
-    统计所有用户的里程碑数量。
-    如果多用户目录存在，仅从用户 MEMORY.md 计数，避免与旧数据双重计数。
+    统计主用户的里程碑数量 — Bot 的成长由主用户互动驱动。
+    只读取 PRIMARY_SENDER_IDS 对应用户的里程碑。
     """
+    from src.config import PRIMARY_SENDER_IDS
     total = 0
-    user_ids = list_user_ids()
-    if user_ids:
-        for uid in user_ids:
-            body = _get_section("里程碑", user_id=uid)
-            if body and "(暂无)" not in body:
-                total += len([line for line in body.splitlines() if line.strip().startswith("- ")])
-    else:
-        # 兼容：无用户目录时读旧全局 MEMORY.md
-        body = _get_section("里程碑")
+    for primary_id in PRIMARY_SENDER_IDS:
+        body = _get_section("里程碑", user_id=primary_id)
         if body and "(暂无)" not in body:
-            total += len([line for line in body.splitlines() if line.strip().startswith("- ")])
+            total += len([l for l in body.splitlines() if l.strip().startswith("- ")])
     return total
+
+
+def _count_user_conversations(user_id: str) -> int:
+    """统计指定用户的对话轮次（用于 MEMORY.md 展示该用户个人的对话量）"""
+    total = 0
+    daily_dir = get_user_dir(user_id) / "daily"
+    if not daily_dir.exists():
+        return 0
+    for f in daily_dir.glob("*.md"):
+        content = f.read_text(encoding="utf-8")
+        total += len([l for l in content.splitlines() if l.strip().startswith("- ")])
+    return total
+
+
+def _count_user_milestones(user_id: str) -> int:
+    """统计指定用户的里程碑数量"""
+    body = _get_section("里程碑", user_id=user_id)
+    if not body or "(暂无)" in body:
+        return 0
+    return len([l for l in body.splitlines() if l.strip().startswith("- ")])
 
 
 def detect_stage() -> StageProfile:
@@ -200,9 +205,14 @@ def save_stage_to_memory(
     conversations: int | None = None, milestones: int | None = None,
 ) -> None:
     """将当前阶段写入用户 MEMORY.md 的「成长阶段」section。
-    优先使用传入的 conversations/milestones 避免二次全量扫描。"""
-    conv = conversations if conversations is not None else _count_conversations()
-    mile = milestones if milestones is not None else _count_milestones()
+    对话轮次和里程碑数使用该用户个人的数据（而非全局数据）。"""
+    if user_id:
+        # 用户个人的对话轮次和里程碑
+        conv = _count_user_conversations(user_id)
+        mile = _count_user_milestones(user_id)
+    else:
+        conv = conversations if conversations is not None else _count_conversations()
+        mile = milestones if milestones is not None else _count_milestones()
     content = (
         f"当前阶段: {profile.label}\n"
         f"阶段说明: {_stage_description(profile.stage)}\n"
@@ -223,9 +233,24 @@ def _stage_description(stage: GrowthStage) -> str:
     return descriptions.get(stage, "")
 
 
+def detect_user_stage(user_id: str) -> StageProfile:
+    """
+    根据指定用户自身的对话轮次和里程碑数量，判断该用户的成长阶段。
+    客户看到基于自己互动深度的阶段，而非主用户的全局阶段。
+    """
+    conversations = _count_user_conversations(user_id)
+    milestones = _count_user_milestones(user_id)
+    for profile in STAGE_PROFILES:
+        if conversations >= profile.min_conversations and milestones >= profile.min_milestones:
+            return profile
+    return STAGE_PROFILES[-1]
+
+
 class GrowthStageProvider(ContextProvider):
     """
     成长阶段 Context Provider：
+    - 主用户：使用全局成长阶段（由主用户互动驱动）
+    - 客户：使用基于自身互动的成长阶段（避免泄露主用户进度）
     检测当前阶段 → 注入阶段行为指导到 system_prompt → 同步更新 MEMORY.md
     """
 
@@ -234,15 +259,18 @@ class GrowthStageProvider(ContextProvider):
 
     async def provide(self, ctx: "ChatContext") -> str | None:
         global _last_saved_stage
-        profile = detect_stage()
+        uid = ctx.sender_id
 
-        # 只在阶段实际变化时才写 MEMORY.md（避免每条消息无意义写入）
-        if _last_saved_stage != profile.stage.value:
-            save_stage_to_memory(
-                profile, user_id=ctx.sender_id,
-                conversations=_cached_conversations,
-                milestones=_cached_milestones,
-            )
+        # 主用户看全局阶段，客户看自己的阶段
+        if is_primary_sender_id(uid):
+            profile = detect_stage()
+        else:
+            profile = detect_user_stage(uid)
+
+        # 按用户跟踪：确保每个用户的 MEMORY.md 都能被正确写入个人数据
+        if _user_saved_stages.get(uid) != profile.stage.value:
+            save_stage_to_memory(profile, user_id=uid)
+            _user_saved_stages[uid] = profile.stage.value
             _last_saved_stage = profile.stage.value
 
         return (

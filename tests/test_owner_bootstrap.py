@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from pathlib import Path
+
+import fitz
+from docx import Document
+
+from src import config
+from src.owner_bootstrap import commands, compile as ob_compile, ingest, provider
+from src.owner_bootstrap.provider import OwnerCognitionProvider
+from src.pipeline import ChatContext
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _tiny_png_bytes() -> bytes:
+    return base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9sX8XWQAAAAASUVORK5CYII="
+    )
+
+
+def _patch_bootstrap_paths(monkeypatch, tmp_path: Path) -> None:
+    bootstrap_dir = tmp_path / "memory" / "owner_bootstrap"
+    jobs_dir = bootstrap_dir / "jobs"
+    snapshots_dir = bootstrap_dir / "snapshots"
+    soul_dir = tmp_path / "soul"
+    latest_profile = bootstrap_dir / "latest_profile.json"
+    latest_scorecard = bootstrap_dir / "latest_scorecard.json"
+    latest_evidence = bootstrap_dir / "evidence.sqlite3"
+    state_file = bootstrap_dir / "state.json"
+    corrections_file = bootstrap_dir / "corrections.jsonl"
+    owner_seed = soul_dir / "owner_seed.md"
+    owner_public = soul_dir / "owner_public.md"
+
+    for path in (bootstrap_dir, jobs_dir, snapshots_dir, soul_dir):
+        path.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(config, "PRIMARY_SENDER_IDS", ("owner",))
+
+    monkeypatch.setattr(ingest, "BOOTSTRAP_DIR", bootstrap_dir)
+    monkeypatch.setattr(ingest, "JOBS_DIR", jobs_dir)
+    monkeypatch.setattr(ingest, "SNAPSHOTS_DIR", snapshots_dir)
+    monkeypatch.setattr(ingest, "LATEST_PROFILE_PATH", latest_profile)
+    monkeypatch.setattr(ingest, "LATEST_SCORECARD_PATH", latest_scorecard)
+    monkeypatch.setattr(ingest, "LATEST_EVIDENCE_DB_PATH", latest_evidence)
+    monkeypatch.setattr(ingest, "STATE_FILE", state_file)
+    monkeypatch.setattr(ingest, "OWNER_SEED_PATH", owner_seed)
+    monkeypatch.setattr(ingest, "OWNER_PUBLIC_PATH", owner_public)
+    monkeypatch.setattr(ingest, "CORRECTIONS_FILE", corrections_file)
+
+    monkeypatch.setattr(ob_compile, "BOOTSTRAP_DIR", bootstrap_dir)
+    monkeypatch.setattr(ob_compile, "LATEST_PROFILE_PATH", latest_profile)
+    monkeypatch.setattr(ob_compile, "LATEST_SCORECARD_PATH", latest_scorecard)
+    monkeypatch.setattr(ob_compile, "LATEST_EVIDENCE_DB_PATH", latest_evidence)
+    monkeypatch.setattr(ob_compile, "OWNER_SEED_PATH", owner_seed)
+    monkeypatch.setattr(ob_compile, "OWNER_PUBLIC_PATH", owner_public)
+
+    monkeypatch.setattr(commands, "LATEST_PROFILE_PATH", latest_profile)
+    monkeypatch.setattr(provider, "OWNER_SEED_PATH", owner_seed)
+    monkeypatch.setattr(provider, "OWNER_PUBLIC_PATH", owner_public)
+
+
+def _create_materials(root: Path) -> Path:
+    materials = root / "materials"
+    materials.mkdir(parents=True, exist_ok=True)
+
+    (materials / "values.txt").write_text(
+        "我的原则是先判断逻辑，再决定是否共情，不要无脑安慰。\n"
+        "遇到高风险信息时，优先止损，再决定是否升级处理。",
+        encoding="utf-8",
+    )
+
+    docx_path = materials / "skills.docx"
+    doc = Document()
+    doc.add_paragraph("我擅长小红书运营、内容策略、选题框架与数据复盘。")
+    doc.add_paragraph("我的表达偏好是先给结论，再拆逻辑。")
+    doc.save(str(docx_path))
+
+    pdf_path = materials / "decision.pdf"
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((72, 72), "如果风险高，先止损，再升级处理。")
+    page2 = pdf.new_page()
+    page2.insert_text((72, 72), "我的决策方式是先看前提，再看证据，再给建议。")
+    pdf.save(str(pdf_path))
+    pdf.close()
+
+    (materials / "style.png").write_bytes(_tiny_png_bytes())
+    return materials
+
+
+def test_owner_command_requires_primary_private(monkeypatch, tmp_path):
+    _patch_bootstrap_paths(monkeypatch, tmp_path)
+
+    resp = _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="guest",
+            chat_id="chat",
+            content="/owner-import start",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    assert "主用户私聊" in resp["text"]
+
+
+def test_owner_import_build_apply_and_provider(monkeypatch, tmp_path):
+    _patch_bootstrap_paths(monkeypatch, tmp_path)
+    materials = _create_materials(tmp_path)
+
+    resp = _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-import start",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    assert "已创建主用户导入任务" in resp["text"]
+
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="如果信息逻辑不成立，我会先拆前提，再给建议。",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="不像我的是空泛安慰，像我的是先说结论再拆逻辑。",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content=f'/owner-import add-path "{materials}"',
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+
+    build_resp = _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-import build",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    assert "主用户认知蒸馏已完成" in build_resp["text"]
+    assert "可应用: 是" in build_resp["text"]
+
+    apply_resp = _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-import apply",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    assert "主用户认知底座已生效" in apply_resp["text"]
+    assert ob_compile.OWNER_SEED_PATH.exists()
+    assert ob_compile.OWNER_PUBLIC_PATH.exists()
+    assert ob_compile.LATEST_PROFILE_PATH.exists()
+
+    profile_data = json.loads(ob_compile.LATEST_PROFILE_PATH.read_text(encoding="utf-8"))
+    assert profile_data["reasoning_patterns"]
+    assert profile_data["decision_policies"]
+
+    owner_provider = OwnerCognitionProvider()
+    owner_ctx = ChatContext(user_message="hi", sender_id="owner", chat_id="chat", msg_type="text")
+    guest_ctx = ChatContext(user_message="hi", sender_id="guest", chat_id="chat", msg_type="text")
+    owner_prompt = _run(owner_provider.provide(owner_ctx))
+    guest_prompt = _run(owner_provider.provide(guest_ctx))
+    assert owner_prompt is not None and "主用户认知底座" in owner_prompt
+    assert guest_prompt is not None and "主用户通用方法论" in guest_prompt
+
+
+def test_owner_correct_updates_latest_profile(monkeypatch, tmp_path):
+    _patch_bootstrap_paths(monkeypatch, tmp_path)
+    materials = _create_materials(tmp_path)
+
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-import start",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="如果信息逻辑不成立，我会先拆前提，再给建议。",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content=f'/owner-import add-path "{materials}"',
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-import apply",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+
+    resp = _run(
+        commands.maybe_handle_owner_bootstrap_interaction(
+            sender_id="owner",
+            chat_id="chat",
+            content="/owner-correct 不像我的是空泛安慰，像我的是先说结论再拆逻辑。",
+            chat_type="p2p",
+            msg_type="text",
+            images=[],
+        )
+    )
+    assert "局部重编译" in resp["text"]
+
+    profile_data = json.loads(ob_compile.LATEST_PROFILE_PATH.read_text(encoding="utf-8"))
+    serialized = json.dumps(profile_data, ensure_ascii=False)
+    assert "先说结论再拆逻辑" in serialized

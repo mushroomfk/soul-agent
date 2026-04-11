@@ -1,0 +1,152 @@
+# 主用户认知蒸馏 Runbook
+
+## 使用前提
+
+- 仅主用户私聊可用。
+- 建议先准备一批能体现主用户认知风格的资料：
+  - 聊天导出
+  - 方法论文档
+  - PDF / DOCX
+  - 截图 / 思维导图 / 公开表达材料
+
+## 标准流程
+
+### 1. 启动导入任务
+
+```text
+/owner-import start
+```
+
+执行后进入素材采集状态。
+
+### 2. 追加素材
+
+方式一：直接在私聊里继续发文本或图片。
+
+方式二：导入本地文件或目录：
+
+```text
+/owner-import add-path /absolute/path/to/materials
+```
+
+支持格式：
+
+- `txt`
+- `md`
+- `json`
+- `jsonl`
+- `docx`
+- `pdf`
+- `png/jpg/jpeg/bmp/gif/webp`
+
+### 3. 构建蒸馏结果
+
+```text
+/owner-import build
+```
+
+返回内容会包含：
+
+- 当前任务状态
+- 素材数
+- 原子单元数
+- 聚类数
+- `bootstrap_only`
+- 五项评分
+- 是否允许 `apply`
+
+### 4. 应用稳定底座
+
+```text
+/owner-import apply
+```
+
+成功后会更新：
+
+- `soul/owner_seed.md`
+- `soul/owner_public.md`
+- `memory/owner_bootstrap/latest_profile.json`
+- `memory/owner_bootstrap/latest_scorecard.json`
+- `memory/owner_bootstrap/evidence.sqlite3`
+
+### 5. 查看状态
+
+```text
+/owner-import status
+```
+
+### 6. 取消任务
+
+```text
+/owner-import cancel
+```
+
+## 纠偏
+
+当你发现系统“这不是我会怎么想/怎么说”时，直接用：
+
+```text
+/owner-correct 不像我的是空泛安慰，像我的是先说结论再拆逻辑。
+```
+
+行为说明：
+
+- 若当前有激活的 collecting 任务：作为高优先级纠偏素材进入本轮导入
+- 若当前已有稳定底座：直接更新最新画像并局部重编译
+
+## 评分解释
+
+- `reasoning_match`
+  - 是否像主用户那样拆问题、抓前提、走推理路径
+- `decision_match`
+  - 是否像主用户那样处理风险、止损、升级、拒绝
+- `value_match`
+  - 是否守住主用户的原则和优先级
+- `style_match`
+  - 是否接近主用户的表达习惯
+- `fact_consistency`
+  - 是否存在明显冲突或未解决不确定项
+
+## 回滚
+
+每次 `apply` 前都会自动快照：
+
+- `memory/owner_bootstrap/snapshots/<timestamp>/`
+
+若要人工回滚，至少恢复：
+
+- `owner_seed.md`
+- `owner_public.md`
+- `latest_profile.json`
+- `latest_scorecard.json`
+- `evidence.sqlite3`
+
+## 候选区说明
+
+当主用户认知底座已生效后，系统的日常进化/反思不会直接改稳定认知，而是写入：
+
+- `memory/owner_bootstrap/candidates.jsonl`
+
+这些内容用于后续重新 build 时作为候选线索，而不是直接生效。
+
+## 开发验证
+
+建议在每次核心改动后执行：
+
+```bash
+./.venv/bin/python -m pytest -q
+./.venv/bin/python -m compileall src
+./.venv/bin/ruff check src tests
+```
+
+## 可选增强
+
+默认蒸馏链可离线跑，不依赖外部模型。
+
+若希望启用模型增强原子抽取与图像理解，可设置：
+
+```bash
+export OWNER_BOOTSTRAP_USE_LLM=true
+```
+
+再执行 build。

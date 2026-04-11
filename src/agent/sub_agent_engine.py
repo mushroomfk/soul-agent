@@ -559,7 +559,7 @@ class SubAgentEngine:
                 for s in strategies:
                     s = s.strip() if isinstance(s, str) else ""
                     if len(s) > 5:
-                        append_realtime_strategy(f"[研究内化] {s}")
+                        append_realtime_strategy(f"[研究内化] {s}", public=True)
 
             # 关键事实 → Mem0
             facts = data.get("facts", [])

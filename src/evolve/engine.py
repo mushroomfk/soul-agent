@@ -14,12 +14,12 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from src.config import llm_config, MEMORY_DIR, AI_GENERATED_DIR
+from src.config import is_primary_sender_id, SOUL_DIR
 from src.memory.timeline import log_evolve, log_chat
-from src.mind.state import get_emotion, get_goals
+from src.mind.state import get_emotion
 from src.utils.logger import logger
 from src.utils.safe_io import safe_write_json, safe_write_text
 
@@ -178,7 +178,10 @@ EVOLVE_SYSTEM = """你是 Bot 的自省意识（人设见 soul/persona.md）。
 async def maybe_evolve_after_chat(ctx: "ChatContext") -> None:
     """
     after_chat 钩子：每轮记录 + 信号提取 + 条件性自省。
-    替换旧的 src.mind.self_evolve.maybe_evolve_after_chat。
+
+    主用户对话 → 正常触发进化（原逻辑）。
+    客户对话 → 先由 LLM 基于主用户沉淀的核心价值观判断是否值得全局进化，
+               只有判断"值得"才执行，避免客户对话随意改变 Bot 的全局人格。
     """
     global _call_count
 
@@ -189,7 +192,7 @@ async def maybe_evolve_after_chat(ctx: "ChatContext") -> None:
     topic = ctx.user_message[:30]
     log_chat(topic_hint=topic)
 
-    # 2. 加载状态，提取实时信号
+    # 2. 加载状态，提取实时信号（信号总是提取，用于统计和趋势分析）
     state = _load_state()
     recent_signals = state.get("recent_signals", [])
 
@@ -211,8 +214,112 @@ async def maybe_evolve_after_chat(ctx: "ChatContext") -> None:
     if not has_urgent and _call_count % interval != 0:
         return
 
-    # 4. LLM 自省
-    await _run_evolution(ctx, state)
+    # 4. 主用户 vs 客户分流
+    sender_id = getattr(ctx, "sender_id", "") or ""
+    if is_primary_sender_id(sender_id):
+        # 主用户：直接进化
+        await _run_evolution(ctx, state)
+    else:
+        # 客户：先判断是否值得触发全局进化
+        should = await _should_evolve_for_customer(ctx, new_signals)
+        if should:
+            logger.info(f"客户对话触发进化（价值观审核通过）: sender={sender_id[:12]}...")
+            await _run_evolution(ctx, state)
+        else:
+            logger.debug(f"客户对话未触发进化（价值观审核未通过）: sender={sender_id[:12]}...")
+
+
+async def _should_evolve_for_customer(ctx: "ChatContext", new_signals: list[Signal]) -> bool:
+    """
+    客户对话进化门控：基于主用户沉淀的核心价值观判断是否值得触发全局进化。
+
+    读取 persona.md（身份根基）、baselines.md（底线）、personality.md（已沉淀性格）、
+    strategies.md（已沉淀策略），让 LLM 判断这次客户互动是否包含值得全局吸收的经验。
+
+    只有对 Bot 的全局能力提升有帮助、且不违背核心价值观的信号才放行。
+    """
+    if not new_signals:
+        return False
+
+    # 收集核心价值观文本（尽量精简，节省 token）
+    values_parts: list[str] = []
+
+    # 身份根基（冻结层）
+    persona_path = SOUL_DIR / "persona.md"
+    if persona_path.exists():
+        values_parts.append(f"## 身份根基\n{persona_path.read_text(encoding='utf-8')[:400]}")
+
+    # 底线（冻结层）
+    baselines_path = SOUL_DIR / "baselines.md"
+    if baselines_path.exists():
+        values_parts.append(f"## 灵魂底线\n{baselines_path.read_text(encoding='utf-8')[:400]}")
+
+    # 已沉淀的性格（AI 生成层）
+    if PERSONALITY_FILE.exists():
+        from src.utils.frontmatter import strip_frontmatter
+        personality = strip_frontmatter(PERSONALITY_FILE.read_text(encoding="utf-8"))
+        values_parts.append(f"## 已沉淀性格\n{personality[:500]}")
+
+    # 已沉淀的运营策略
+    strategies_path = MEMORY_DIR / "strategies.md"
+    if strategies_path.exists():
+        values_parts.append(f"## 已沉淀策略\n{strategies_path.read_text(encoding='utf-8')[:400]}")
+
+    values_text = "\n\n".join(values_parts) if values_parts else "暂无核心价值观记录"
+
+    # 信号摘要
+    signal_summary = "\n".join(
+        f"- [{s.type}] {s.detail[:80]}" for s in new_signals
+    )
+
+    user_msg = (ctx.user_message or "")[:300]
+    reply = (ctx.reply or "")[:300]
+
+    system = (
+        "你是图图（一只法斗犬）的进化审核意识。\n"
+        "图图由主人训练培养，现在也在服务其他客户。\n"
+        "当客户对话产生进化信号时，你需要判断这个信号是否值得触发图图的全局进化。\n\n"
+        "判断标准：\n"
+        "1. 是否与图图的核心价值观和身份一致（不违背底线）\n"
+        "2. 是否对图图的全局能力有普适性提升（不只对这个客户有用）\n"
+        "3. 是否是主人已建立的方向上的有益补充（而非偏离）\n"
+        "4. error/urgent 类信号如果涉及 Bot 本身的缺陷，应该放行修复\n\n"
+        "输出严格为 JSON：{\"should_evolve\": true/false, \"reason\": \"一句话理由\"}\n"
+        "大部分客户闲聊不应该触发进化，只有真正有价值的信号才放行。"
+    )
+
+    user_content = (
+        f"## 图图的核心价值观\n{values_text}\n\n"
+        f"## 本次客户对话\n用户说：{user_msg}\nBot 回复：{reply}\n\n"
+        f"## 提取到的信号\n{signal_summary}"
+    )
+
+    try:
+        text = await evolve_llm_call(
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user_content},
+            ],
+            max_tokens=150,
+            temperature=0.2,
+        )
+        if not text:
+            return False
+
+        data = _parse_json(text)
+        if not data:
+            return False
+
+        should = bool(data.get("should_evolve", False))
+        reason = (data.get("reason") or "")[:80]
+        if reason:
+            logger.debug(f"客户进化审核: {'通过' if should else '拒绝'} — {reason}")
+        return should
+
+    except Exception as e:
+        logger.warning(f"客户进化审核异常: {e}")
+        # 审核失败时保守处理：不触发进化
+        return False
 
 
 async def _run_evolution(ctx: "ChatContext | None", state: dict[str, Any]) -> None:
@@ -632,7 +739,7 @@ async def evolve_weekly() -> None:
         "gene_id": "weekly_summary",
         "intent": "summary",
         "trigger": "weekly",
-        "action_taken": f"周度清理完成",
+        "action_taken": "周度清理完成",
         "outcome": "neutral",
         "confidence": 0.0,
         "dimensions_changed": 0,
@@ -700,6 +807,22 @@ def _check_proactive_opportunity(recent_signals: list[dict]) -> bool:
 
 def _write_personality_trait(section: str, trait: str) -> None:
     """将一条性格特质写入 soul/ai_generated/personality.md 的对应 section"""
+    try:
+        from src.owner_bootstrap.compile import (
+            is_owner_bootstrap_active,
+            record_candidate_cognitive_update,
+        )
+        if is_owner_bootstrap_active():
+            record_candidate_cognitive_update(
+                source="evolve_personality",
+                section=section,
+                content=trait,
+                metadata={"writer": "evolve.engine"},
+            )
+            return
+    except Exception:
+        pass
+
     from src.utils.frontmatter import strip_frontmatter, inject_frontmatter
     PERSONALITY_FILE.parent.mkdir(parents=True, exist_ok=True)
 

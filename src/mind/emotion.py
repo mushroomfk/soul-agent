@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from src.config import llm_config
 from src.mind.soul_config import get_valid_emotions, get_emotion_definitions
-from src.mind.state import get_emotion, update_emotion
+from src.mind.state import get_emotion, get_user_emotion, update_emotion, update_user_emotion
 from src.utils.logger import logger
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ async def update_emotion_after_chat(ctx: "ChatContext") -> None:
     if _emotion_call_count % _EMOTION_EVERY_N != 0:
         return
 
-    current = get_emotion()
+    current = get_user_emotion(ctx.sender_id)
     user_msg = (ctx.user_message or "")[:300]
     reply = (ctx.reply or "")[:400]
 
@@ -69,7 +69,7 @@ async def update_emotion_after_chat(ctx: "ChatContext") -> None:
     model_chain = [llm_config.json_model] + llm_config.json_fallback_chain
 
     for i, model in enumerate(model_chain):
-        success = await _try_emotion_update(model, system, user_content, valid_emotions)
+        success = await _try_emotion_update(model, system, user_content, valid_emotions, ctx.sender_id)
         if success:
             return
         # 非首个模型失败才打 warning（首个失败在 _try_emotion_update 里已记录）
@@ -85,6 +85,7 @@ async def _try_emotion_update(
     system: str,
     user_content: str,
     valid_emotions: set[str],
+    sender_id: str = "",
 ) -> bool:
     """
     用指定模型尝试情绪更新。
@@ -94,6 +95,7 @@ async def _try_emotion_update(
         system: 系统提示词
         user_content: 用户内容
         valid_emotions: 合法情绪 ID 集合
+        sender_id: 当前对话用户 ID，用于 per-user 情绪隔离
 
     返回:
         True 表示更新成功，False 表示失败（调用方应尝试下一个模型）
@@ -136,6 +138,9 @@ async def _try_emotion_update(
             secondary = "calm"
 
         update_emotion(primary=primary, intensity=intensity, secondary=secondary)
+        # per-user 情绪隔离：同时写入用户专属情绪文件
+        if sender_id:
+            update_user_emotion(sender_id, primary=primary, intensity=intensity, secondary=secondary)
         # 标记哪个模型成功的（首个模型不需要加"降级"标签）
         tag = "" if model == llm_config.json_model else f"(降级:{model.split('/')[-1]})"
         logger.info(f"情绪已更新{tag}: {primary}({intensity:.1f}), 副: {secondary}")
