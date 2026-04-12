@@ -178,7 +178,7 @@ async def _greet_single_user(sender_id: str) -> None:
             {
                 "role": "system",
                 "content": (
-                    f"你是「图图」，一只法斗犬，{nickname}的搭子和伙伴。\n"
+                    f"你是Bot，一只法斗犬，{nickname}的搭子和伙伴。\n"
                     f"现在是早上，请给{nickname}发一条简短的早问候（2-3 句话）。\n\n"
                     "要求：\n"
                     "- 自然、温暖，不要太正式\n"

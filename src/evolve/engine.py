@@ -276,12 +276,12 @@ async def _should_evolve_for_customer(ctx: "ChatContext", new_signals: list[Sign
     reply = (ctx.reply or "")[:300]
 
     system = (
-        "你是图图（一只法斗犬）的进化审核意识。\n"
-        "图图由主人训练培养，现在也在服务其他客户。\n"
-        "当客户对话产生进化信号时，你需要判断这个信号是否值得触发图图的全局进化。\n\n"
+        "你是Bot（一只法斗犬）的进化审核意识。\n"
+        "Bot由主人训练培养，现在也在服务其他客户。\n"
+        "当客户对话产生进化信号时，你需要判断这个信号是否值得触发Bot的全局进化。\n\n"
         "判断标准：\n"
-        "1. 是否与图图的核心价值观和身份一致（不违背底线）\n"
-        "2. 是否对图图的全局能力有普适性提升（不只对这个客户有用）\n"
+        "1. 是否与Bot的核心价值观和身份一致（不违背底线）\n"
+        "2. 是否对Bot的全局能力有普适性提升（不只对这个客户有用）\n"
         "3. 是否是主人已建立的方向上的有益补充（而非偏离）\n"
         "4. error/urgent 类信号如果涉及 Bot 本身的缺陷，应该放行修复\n\n"
         "输出严格为 JSON：{\"should_evolve\": true/false, \"reason\": \"一句话理由\"}\n"
@@ -289,7 +289,7 @@ async def _should_evolve_for_customer(ctx: "ChatContext", new_signals: list[Sign
     )
 
     user_content = (
-        f"## 图图的核心价值观\n{values_text}\n\n"
+        f"## Bot的核心价值观\n{values_text}\n\n"
         f"## 本次客户对话\n用户说：{user_msg}\nBot 回复：{reply}\n\n"
         f"## 提取到的信号\n{signal_summary}"
     )

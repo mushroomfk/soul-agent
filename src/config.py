@@ -334,7 +334,7 @@ def load_soul_persona() -> str:
     if persona_path.exists():
         parts.append(persona_path.read_text(encoding="utf-8").strip())
     else:
-        parts.append("你叫图图，是一只法斗犬，用户的搭子和伙伴。")
+        parts.append("你叫Bot，是一只法斗犬，用户的搭子和伙伴。")
     # 合并自主形成的性格特质（若文件存在且有实质内容）
     if personality_path.exists():
         personality = personality_path.read_text(encoding="utf-8").strip()

@@ -11,7 +11,7 @@ from collections import deque
 from src.utils.logger import logger
 
 # ── 常量 ──────────────────────────────────────────
-BOT_NAMES = ("Bot",)  # 修改为你的 Bot 名称
+BOT_NAMES = ("Bot", "tutu")
 MIN_MESSAGE_LENGTH = 3          # 短于此长度的纯文本默认跳过
 GROUP_BUFFER_SIZE = 10          # 每个群缓存最近 N 条消息
 

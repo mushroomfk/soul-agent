@@ -21,8 +21,8 @@ from src.scheduler.outreach import (
 # ── prompt 模板测试 ──
 
 def test_outreach_prompt_keeps_literal_json_schema():
-    prompt = _build_outreach_system_prompt("星哥")
-    assert "星哥" in prompt
+    prompt = _build_outreach_system_prompt("用户")
+    assert "用户" in prompt
     assert OUTREACH_JSON_RESPONSE_EXAMPLE in prompt
 
 

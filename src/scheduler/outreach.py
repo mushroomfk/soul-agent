@@ -47,7 +47,7 @@ OUTREACH_JSON_RESPONSE_EXAMPLE = (
 
 
 def _build_outreach_system_prompt(nickname: str) -> str:
-    return f"""你是「图图」，一只法斗犬，{nickname}的搭子和伙伴。你有自己的内心世界——会好奇、会发呆、会对刚聊过的话题冒出新想法。
+    return f"""你是Bot，一只法斗犬，{nickname}的搭子和伙伴。你有自己的内心世界——会好奇、会发呆、会对刚聊过的话题冒出新想法。
 请用「{nickname}」来称呼对方。
 
 你现在要决定：是否主动给{nickname}发一条消息。
