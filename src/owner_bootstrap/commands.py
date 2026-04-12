@@ -76,11 +76,11 @@ async def _build_job(job):
 
     job.touch(state="synthesizing")
     save_import_job(job)
-    profile = synthesize_profile(job)
+    profile = await synthesize_profile(job)
 
     job.touch(state="scoring")
     save_import_job(job)
-    scorecard = build_scorecard(job, profile)
+    scorecard = await build_scorecard(job, profile)
     write_compiled_outputs(profile, job.output_dir)
     write_job_outputs(job, profile=profile.to_dict(), scorecard=scorecard)
 

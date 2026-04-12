@@ -11,6 +11,7 @@ from docx import Document
 from src import config
 from src.agent import soul_agent
 from src.owner_bootstrap import commands, compile as ob_compile, ingest, provider, reinforcement, knowledge, knowledge_provider
+from src.owner_bootstrap import atomize as ob_atomize, llm_utils, synthesize as ob_synthesize, score as ob_score
 from src.owner_bootstrap.provider import OwnerCognitionProvider
 from src.pipeline import ChatContext
 from src.skills import loader
@@ -87,6 +88,11 @@ def _patch_bootstrap_paths(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(knowledge, "_EMBEDDER", None)
     monkeypatch.setattr(knowledge, "_EMBEDDER_FAILED", True)
     monkeypatch.setattr(knowledge, "_INDEX_CACHE", None)
+    # 测试环境禁用 LLM，避免外部模型依赖
+    monkeypatch.setattr(llm_utils, "USE_LLM", False)
+    monkeypatch.setattr(ob_atomize, "USE_LLM", False)
+    monkeypatch.setattr(ob_synthesize, "USE_LLM", False)
+    monkeypatch.setattr(ob_score, "USE_LLM", False)
     monkeypatch.setattr(loader, "SKILLS_DIR", skills_dir)
     loader.skill_registry._usage_file = skills_dir / "_usage.jsonl"
     loader.skill_registry.reload()

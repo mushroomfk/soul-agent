@@ -1,5 +1,6 @@
 """
 主用户认知蒸馏评分。
+LLM 增强模式下使用语义验证替代关键词匹配。
 """
 
 from __future__ import annotations
@@ -8,6 +9,7 @@ import re
 from collections import Counter
 
 from src.owner_bootstrap.ingest import load_artifacts
+from src.owner_bootstrap.llm_utils import USE_LLM, call_json_llm
 from src.owner_bootstrap.models import CognitiveProfile, ImportJob
 
 _WEIGHTS = {
@@ -83,6 +85,7 @@ def _fact_consistency(profile: CognitiveProfile) -> float:
 
 
 def _blended_score(items, artifacts) -> float:
+    """非 LLM 模式的混合评分（关键词命中 + 覆盖度）。"""
     hit = _keyword_hit_rate(items, artifacts)
     coverage = _coverage_score(items)
     if not artifacts:
@@ -92,13 +95,46 @@ def _blended_score(items, artifacts) -> float:
     return round(hit * 0.45 + coverage * 0.55, 4)
 
 
-def build_scorecard(job: ImportJob, profile: CognitiveProfile) -> dict:
+async def _llm_semantic_match(items, artifacts) -> float:
+    """LLM 语义验证：判断认知规则是否在聊天记录中有行为证据支撑。"""
+    if not items or not artifacts:
+        return _coverage_score(items)
+
+    rules_text = "\n".join(f"- {item.resolved_rule}" for item in items[:8])
+    chat_text = "\n---\n".join(a.text[:500] for a in artifacts[:5])
+
+    result = await call_json_llm(
+        "你是认知验证器。判断下面的认知规则在聊天记录中是否有行为证据支撑。"
+        "对每条规则输出 matched(bool) 和 confidence(0-1)。"
+        '严格输出 JSON 数组，如 [{"rule_index":0,"matched":true,"confidence":0.85}]',
+        f"认知规则:\n{rules_text}\n\n聊天记录样本:\n{chat_text}",
+        max_tokens=800,
+        temperature=0.1,
+    )
+    if not isinstance(result, list):
+        return _keyword_hit_rate(items, artifacts)
+
+    matched = sum(1 for r in result if isinstance(r, dict) and r.get("matched"))
+    total = max(len(items[:8]), 1)
+    return round(matched / total, 4)
+
+
+async def _async_blended_score(items, artifacts) -> float:
+    """LLM 增强的混合评分（语义验证 + 覆盖度）。"""
+    if USE_LLM and artifacts and len(artifacts) >= 2:
+        llm_score = await _llm_semantic_match(items, artifacts)
+        coverage = _coverage_score(items)
+        return round(llm_score * 0.6 + coverage * 0.4, 4)
+    return _blended_score(items, artifacts)
+
+
+async def build_scorecard(job: ImportJob, profile: CognitiveProfile) -> dict:
     """构建评分卡。bootstrap_only 模式会施加惩罚系数并收紧门槛。"""
     validation = _validation_artifacts(job)
-    reasoning_match = _blended_score(profile.reasoning_patterns, validation)
-    decision_match = _blended_score(profile.decision_policies, validation)
-    value_match = _blended_score(profile.value_hierarchy, validation)
-    style_match = _blended_score(profile.style_surface, validation)
+    reasoning_match = await _async_blended_score(profile.reasoning_patterns, validation)
+    decision_match = await _async_blended_score(profile.decision_policies, validation)
+    value_match = await _async_blended_score(profile.value_hierarchy, validation)
+    style_match = await _async_blended_score(profile.style_surface, validation)
     fact_consistency = _fact_consistency(profile)
     total = round(
         reasoning_match * _WEIGHTS["reasoning_match"]

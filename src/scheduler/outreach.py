@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import random as _random
 from datetime import date, datetime, timedelta
 
 from src.config import llm_config
@@ -14,7 +16,7 @@ from src.mind.state import (
     get_user_emotion,
     get_mode,
     get_outreach,
-    get_outreach_sender_id,
+    get_outreach_chat_id,
     get_outreach_target,
     record_outreach,
 )
@@ -26,138 +28,26 @@ from src.memory.dreaming import get_recent_dream_summary
 from src.memory.procedural import read_strategies
 from src.utils.logger import logger
 
-# 防打扰：每日最多 N 次自主触达（不含早问候、周报）
-MAX_OUTREACH_PER_DAY = 3
-# 距上次触达至少间隔（小时）
-MIN_INTERVAL_HOURS = 2
+# ── 沉默衰减策略 ──
+# (沉默天数上限, 每日最大触达次数, 最小间隔小时)
+DECAY_TIERS: list[tuple[int, int, int]] = [
+    (3,   3,  2),    # 活跃用户：正常频率
+    (7,   2,  4),    # 稍沉默：适当降低
+    (14,  1, 12),    # 明显沉默：大幅降低
+    (30,  1, 24),    # 长期沉默：每天最多一次
+]
+SILENCE_CUTOFF_DAYS = 30   # 超过此天数停止触达
 # 用户最近 N 分钟内有对话则跳过
 RECENT_CONVERSATION_MINUTES = 30
+OUTREACH_JSON_RESPONSE_EXAMPLE = (
+    '{"should_reach": true 或 false, '
+    '"reason": "一句话说明为什么发或不发", '
+    '"message": "若 true 则写要发送的正文，否则为空字符串"}'
+)
 
 
-def _get_last_conversation_at(sender_id: str | None = None) -> datetime | None:
-    """获取上次用户对话时间，用于 30 分钟内不打扰判断"""
-    sid = (sender_id or "").strip()
-    o = get_outreach_target(sid) if sid else get_outreach()
-    raw = o.get("last_conversation_at") or ""
-    if not raw:
-        return None
-    try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except Exception:
-        return None
-
-
-def _cooldown_ok(sender_id: str | None = None) -> tuple[bool, str]:
-    """
-    检查是否通过冷却：今日次数、距上次触达间隔、用户是否刚聊过。
-    返回 (是否通过, 原因说明)。
-    """
-    now = datetime.now()
-    today = date.today().isoformat()
-    sid = (sender_id or "").strip()
-    o = get_outreach_target(sid) if sid else get_outreach()
-
-    # 跨天重置今日计数
-    count_today = o.get("count_today", 0) if o.get("date") == today else 0
-    if count_today >= MAX_OUTREACH_PER_DAY:
-        return False, f"今日已触达 {count_today} 次，已达上限 {MAX_OUTREACH_PER_DAY}"
-
-    last_at_raw = o.get("last_at") or ""
-    if last_at_raw:
-        try:
-            last_at = datetime.fromisoformat(last_at_raw.replace("Z", "+00:00"))
-            if (now - last_at).total_seconds() < MIN_INTERVAL_HOURS * 3600:
-                return False, f"距上次触达不足 {MIN_INTERVAL_HOURS} 小时"
-        except Exception:
-            pass
-
-    last_conv = _get_last_conversation_at(sid or None)
-    if last_conv:
-        delta_min = (now - last_conv).total_seconds() / 60
-        if delta_min < RECENT_CONVERSATION_MINUTES:
-            return False, f"用户 {int(delta_min)} 分钟前刚聊过，不打扰"
-
-    return True, ""
-
-
-async def proactive_think() -> None:
-    """
-    定期执行：收集上下文 -> LLM 决策是否触达 -> 冷却检查 -> 发送并记录。
-    依赖 proactive 模块的 _bot_ref / _default_chat_id / _default_sender_id
-    （首次用户消息时自动捕获）。
-    """
-    # 必须通过模块访问，而非 from import（变量会被 set_bot_ref 重新赋值）
-    from src.scheduler import proactive as _proactive
-    from src.config import PRIMARY_SENDER_ID
-    _bot_ref = _proactive._bot_ref
-    _default_chat_id = _proactive._default_chat_id
-    target_sender_id = (
-        (_proactive._default_sender_id or get_outreach_sender_id() or PRIMARY_SENDER_ID).strip()
-    )
-
-    if not _bot_ref or not _default_chat_id:
-        logger.info("自主触达跳过：未设置 Bot 引用或推送目标 chat_id")
-        return
-
-    ok, reason = _cooldown_ok(target_sender_id)
-    if not ok:
-        logger.info(f"自主触达跳过（冷却）: {reason}")
-        return
-
-    # 收集上下文（使用 per-user 数据，避免泄露其他用户的目标/情绪）
-    time_ctx = format_time_context()
-    goals = get_user_goals_for_prompt(target_sender_id)
-    profile = read_profile(user_id=target_sender_id) or "暂不了解"
-    # 动态获取用户称呼，避免写死
-    nickname = get_user_nickname(user_id=target_sender_id) or "对方"
-    # 策略库仅主用户可见（含主用户个人上下文，客户不注入）
-    from src.config import is_primary_sender_id
-    strategies = (read_strategies() or "") if is_primary_sender_id(target_sender_id) else ""
-    dream_summary = get_recent_dream_summary(
-        target_sender_id,
-        days=3,
-        max_chars=900,
-    ) if target_sender_id else ""
-    emotion = get_user_emotion(target_sender_id)
-    mode = get_mode()
-    # 近 4 天对话：今天取尾部 2000 字（最新内容），历史天用摘要
-    recent = get_recent_notes(days=4, user_id=target_sender_id)
-    today = date.today()
-    day_labels = {
-        today: "今日对话",
-        today - timedelta(days=1): "昨天",
-        today - timedelta(days=2): "前天",
-        today - timedelta(days=3): "3天前",
-    }
-    recent_lines: list[str] = []
-    for d, c in recent:
-        label = day_labels.get(d, d.isoformat())
-        if d == today:
-            # 今天：取尾部（最新对话最有价值），上限 2000 字
-            text = c[-2000:] if len(c) > 2000 else c
-            recent_lines.append(f"【{label}】{text}")
-        else:
-            # 历史天：用摘要（比截断原始片段信息密度高得多）
-            digest = await get_or_create_digest(d, user_id=target_sender_id)
-            if digest:
-                recent_lines.append(f"【{label}】{digest}")
-    recent_text = "\n".join(recent_lines) if recent_lines else "无近期对话"
-
-    # 用户上次对话距今多久（帮助 LLM 判断沉默时长）
-    last_conv = _get_last_conversation_at(target_sender_id)
-    if last_conv:
-        delta = datetime.now() - last_conv
-        hours = delta.total_seconds() / 3600
-        if hours < 1:
-            silence_desc = f"约 {int(delta.total_seconds() / 60)} 分钟前"
-        elif hours < 24:
-            silence_desc = f"约 {hours:.1f} 小时前"
-        else:
-            silence_desc = f"约 {delta.days} 天前"
-    else:
-        silence_desc = "暂无记录（或很久未聊）"
-
-    system = f"""你是「图图」，一只法斗犬，{nickname}的搭子和伙伴。你有自己的内心世界——会好奇、会发呆、会对刚聊过的话题冒出新想法。
+def _build_outreach_system_prompt(nickname: str) -> str:
+    return f"""你是「图图」，一只法斗犬，{nickname}的搭子和伙伴。你有自己的内心世界——会好奇、会发呆、会对刚聊过的话题冒出新想法。
 请用「{nickname}」来称呼对方。
 
 你现在要决定：是否主动给{nickname}发一条消息。
@@ -189,9 +79,210 @@ async def proactive_think() -> None:
 - 禁止虚假的"好久不见"，除非确实超过 2 天无对话
 
 请严格输出一段 JSON，不要其他文字：
-{"should_reach": true 或 false, "reason": "一句话说明为什么发或不发", "message": "若 true 则写要发送的正文，否则为空字符串"}"""
+{OUTREACH_JSON_RESPONSE_EXAMPLE}"""
 
-    # 收集最近的进化成果和研究发现，让触达更有内容
+
+def _get_decay_params(sender_id: str) -> tuple[int, int] | None:
+    """
+    根据用户沉默时长返回动态触达参数 (max_per_day, min_interval_hours)。
+    沉默超过 SILENCE_CUTOFF_DAYS 天则返回 None，表示停止触达。
+    """
+    last_conv = _get_last_conversation_at(sender_id)
+    if not last_conv:
+        # 无对话记录：视为极长沉默，停止触达
+        return None
+    silence_days = (datetime.now() - last_conv).total_seconds() / 86400
+    if silence_days > SILENCE_CUTOFF_DAYS:
+        return None
+    for max_days, max_per_day, min_hours in DECAY_TIERS:
+        if silence_days <= max_days:
+            return max_per_day, min_hours
+    # 在 CUTOFF 以内但超过最高档，使用最保守档位
+    _, max_per_day, min_hours = DECAY_TIERS[-1]
+    return max_per_day, min_hours
+
+
+def _assigned_hours(sender_id: str, slot_count: int) -> list[int]:
+    """
+    为用户分配当天的触达时段（8-22 点之间）。
+    使用 sender_id + 日期的确定性哈希，保证每天分配不同但可复现的时段。
+    slot_count 对应衰减策略的 max_per_day：活跃用户 3 个时段，沉默用户 1 个。
+    """
+    today_str = date.today().isoformat()
+    seed = int(hashlib.md5(f"{sender_id}:{today_str}".encode()).hexdigest(), 16)
+    rng = _random.Random(seed)
+    hours = list(range(8, 23))  # 8, 9, ..., 22
+    return sorted(rng.sample(hours, min(slot_count, len(hours))))
+
+
+def _get_last_conversation_at(sender_id: str | None = None) -> datetime | None:
+    """获取上次用户对话时间，用于 30 分钟内不打扰判断"""
+    sid = (sender_id or "").strip()
+    o = get_outreach_target(sid) if sid else get_outreach()
+    raw = o.get("last_conversation_at") or ""
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def _cooldown_ok(
+    sender_id: str | None = None,
+    max_per_day: int | None = None,
+    min_interval_hours: int | None = None,
+) -> tuple[bool, str]:
+    """
+    检查是否通过冷却：今日次数、距上次触达间隔、用户是否刚聊过。
+    max_per_day / min_interval_hours 可由衰减策略动态传入，缺省使用活跃档位。
+    返回 (是否通过, 原因说明)。
+    """
+    _max = max_per_day if max_per_day is not None else DECAY_TIERS[0][1]
+    _interval = min_interval_hours if min_interval_hours is not None else DECAY_TIERS[0][2]
+
+    now = datetime.now()
+    today_str = date.today().isoformat()
+    sid = (sender_id or "").strip()
+    o = get_outreach_target(sid) if sid else get_outreach()
+
+    # 跨天重置今日计数
+    count_today = o.get("count_today", 0) if o.get("date") == today_str else 0
+    if count_today >= _max:
+        return False, f"今日已触达 {count_today} 次，已达上限 {_max}"
+
+    last_at_raw = o.get("last_at") or ""
+    if last_at_raw:
+        try:
+            last_at = datetime.fromisoformat(last_at_raw.replace("Z", "+00:00"))
+            if (now - last_at).total_seconds() < _interval * 3600:
+                return False, f"距上次触达不足 {_interval} 小时"
+        except Exception:
+            pass
+
+    last_conv = _get_last_conversation_at(sid or None)
+    if last_conv:
+        delta_min = (now - last_conv).total_seconds() / 60
+        if delta_min < RECENT_CONVERSATION_MINUTES:
+            return False, f"用户 {int(delta_min)} 分钟前刚聊过，不打扰"
+
+    return True, ""
+
+
+async def proactive_think() -> None:
+    """
+    定期执行：遍历所有活跃用户，对每人独立决策是否自主触达。
+    沉默越久的用户触达频率越低，超过 SILENCE_CUTOFF_DAYS 天则跳过。
+    """
+    from src.scheduler import proactive as _proactive
+    from src.config import list_user_ids
+
+    _bot_ref = _proactive._bot_ref
+    if not _bot_ref:
+        logger.info("自主触达跳过：未设置 Bot 引用")
+        return
+
+    user_ids = list_user_ids()
+    if not user_ids:
+        logger.debug("自主触达跳过：无用户目录")
+        return
+
+    reached_count = 0
+    for uid in user_ids:
+        try:
+            sent = await _think_for_user(uid, _bot_ref)
+            if sent:
+                reached_count += 1
+        except Exception as e:
+            logger.warning(f"自主触达用户 {uid[:12]}... 异常: {e}")
+
+    logger.info(f"自主触达审视完成，已触达 {reached_count}/{len(user_ids)} 个用户")
+
+
+async def _think_for_user(sender_id: str, bot_ref: object) -> bool:
+    """
+    对单个用户执行自主触达决策。
+    返回 True 表示实际发送了消息，False 表示跳过。
+    """
+    # 获取该用户的推送 chat_id，无则跳过
+    chat_id = get_outreach_chat_id(sender_id)
+    if not chat_id:
+        return False
+
+    # 衰减：根据沉默时长获取动态频率参数
+    decay = _get_decay_params(sender_id)
+    if decay is None:
+        logger.debug(f"自主触达跳过 {sender_id[:12]}...：沉默超 {SILENCE_CUTOFF_DAYS} 天")
+        return False
+    max_per_day, min_hours = decay
+
+    # 时段分散：根据 max_per_day 分配当天时段，非分配时段跳过
+    current_hour = datetime.now().hour
+    assigned = _assigned_hours(sender_id, max_per_day)
+    if current_hour not in assigned:
+        logger.debug(f"自主触达跳过 {sender_id[:12]}...：当前 {current_hour}h 不在分配时段 {assigned}")
+        return False
+
+    # 冷却检查（使用衰减后的动态参数）
+    ok, reason = _cooldown_ok(sender_id, max_per_day=max_per_day, min_interval_hours=min_hours)
+    if not ok:
+        logger.debug(f"自主触达跳过 {sender_id[:12]}...（冷却）: {reason}")
+        return False
+
+    # 近 7 天无对话记录则跳过（与 daily_greeting 一致）
+    if not get_recent_notes(days=7, user_id=sender_id):
+        return False
+
+    # ── 收集上下文（per-user 数据，避免泄露其他用户信息）──
+    time_ctx = format_time_context()
+    goals = get_user_goals_for_prompt(sender_id)
+    profile = read_profile(user_id=sender_id) or "暂不了解"
+    nickname = get_user_nickname(user_id=sender_id) or "对方"
+    # 策略库仅主用户可见
+    from src.config import is_primary_sender_id
+    strategies = (read_strategies() or "") if is_primary_sender_id(sender_id) else ""
+    dream_summary = get_recent_dream_summary(sender_id, days=3, max_chars=900)
+    emotion = get_user_emotion(sender_id)
+    mode = get_mode()
+
+    # 近 4 天对话：今天取尾部 2000 字，历史天用摘要
+    recent = get_recent_notes(days=4, user_id=sender_id)
+    today_date = date.today()
+    day_labels = {
+        today_date: "今日对话",
+        today_date - timedelta(days=1): "昨天",
+        today_date - timedelta(days=2): "前天",
+        today_date - timedelta(days=3): "3天前",
+    }
+    recent_lines: list[str] = []
+    for d, c in recent:
+        label = day_labels.get(d, d.isoformat())
+        if d == today_date:
+            text = c[-2000:] if len(c) > 2000 else c
+            recent_lines.append(f"【{label}】{text}")
+        else:
+            digest = await get_or_create_digest(d, user_id=sender_id)
+            if digest:
+                recent_lines.append(f"【{label}】{digest}")
+    recent_text = "\n".join(recent_lines) if recent_lines else "无近期对话"
+
+    # 沉默时长描述
+    last_conv = _get_last_conversation_at(sender_id)
+    if last_conv:
+        delta = datetime.now() - last_conv
+        hours = delta.total_seconds() / 3600
+        if hours < 1:
+            silence_desc = f"约 {int(delta.total_seconds() / 60)} 分钟前"
+        elif hours < 24:
+            silence_desc = f"约 {hours:.1f} 小时前"
+        else:
+            silence_desc = f"约 {delta.days} 天前"
+    else:
+        silence_desc = "暂无记录（或很久未聊）"
+
+    system = _build_outreach_system_prompt(nickname)
+
+    # 收集进化成果和研究发现
     evolve_info = ""
     try:
         from src.evolve.bridge import get_recent_evolution_summary, get_recent_research_summary
@@ -249,33 +340,34 @@ async def proactive_think() -> None:
             base_delay=2.0,
         )
         text = (response.choices[0].message.content or "").strip()
-        # 鲁棒 JSON 解析（处理 markdown 代码块、前后废话等）
         from src.utils.json_repair import extract_json_from_llm
         data = extract_json_from_llm(text)
         if not data or "should_reach" not in data:
-            logger.warning("自主触达 LLM 未返回合法 JSON，跳过")
-            return
+            logger.warning(f"自主触达 {sender_id[:12]}... LLM 未返回合法 JSON，跳过")
+            return False
         should_reach = data.get("should_reach") is True
         message = (data.get("message") or "").strip()
         reason_llm = data.get("reason") or ""
 
         if not should_reach or not message:
-            logger.info(f"自主触达决策：不发送。理由: {reason_llm}")
-            return
+            logger.info(f"自主触达 {sender_id[:12]}... 决策：不发送。理由: {reason_llm}")
+            return False
 
-        # 再次检查冷却（避免并发下重复发）
-        ok2, _ = _cooldown_ok(target_sender_id)
+        # 二次冷却检查（防并发重复发）
+        ok2, _ = _cooldown_ok(sender_id, max_per_day=max_per_day, min_interval_hours=min_hours)
         if not ok2:
-            return
+            return False
 
-        await _bot_ref.send_text(_default_chat_id, message)
-        record_outreach(sender_id=target_sender_id or None)
+        await bot_ref.send_text(chat_id, message)
+        record_outreach(sender_id=sender_id)
         # 注入对话历史，让用户回复时 bot 能衔接上下文
         from src.agent.soul_agent import inject_outreach_message
-        inject_outreach_message(_default_chat_id, message)
-        logger.info(f"自主触达已发送: {message[:50]}... 理由: {reason_llm}")
+        inject_outreach_message(chat_id, message)
+        logger.info(f"自主触达 {sender_id[:12]}... 已发送: {message[:50]}... 理由: {reason_llm}")
+        return True
 
     except json.JSONDecodeError as e:
-        logger.warning(f"自主触达 JSON 解析失败: {e}")
+        logger.warning(f"自主触达 {sender_id[:12]}... JSON 解析失败: {e}")
     except Exception as e:
-        logger.error(f"自主触达异常: {e}")
+        logger.error(f"自主触达 {sender_id[:12]}... 异常: {e}")
+    return False

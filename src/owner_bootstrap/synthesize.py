@@ -16,6 +16,7 @@ from src.owner_bootstrap.ingest import (
     load_clusters,
     take_candidates,
 )
+from src.owner_bootstrap.llm_utils import USE_LLM, call_text_llm
 from src.owner_bootstrap.models import CognitiveProfile, CognitiveRule, EvidenceItem, ImportArtifact, ImportJob
 
 _DIMENSION_TO_FIELD = {
@@ -67,8 +68,18 @@ def _evidence_from_units(units, artifacts) -> list[EvidenceItem]:
     return evidence
 
 
-def _resolved_text(declared: list[str], observed: list[str]) -> tuple[str, dict[str, str]]:
+async def _resolved_text(declared: list[str], observed: list[str]) -> tuple[str, dict[str, str]]:
+    """冲突裁决：LLM 智能合并 declared 和 observed，失败回退取 declared[0]。"""
     if declared and observed:
+        merged = await call_text_llm(
+            "你是认知裁决器。下面有主用户的自述认知和实际行为观察，可能存在矛盾。"
+            "请合并为一条简洁的认知规则（一句话），保留自述意图但标注行为偏差。只输出规则文本。",
+            f"自述: {declared[0]}\n行为观察: {observed[0]}",
+            max_tokens=200,
+            temperature=0.2,
+        )
+        if merged:
+            return merged, {"conflict_note": f"自述: {declared[0]} | 行为: {observed[0]}", "resolved_by": "llm"}
         return declared[0], {"conflict_note": f"自述: {declared[0]} | 行为: {observed[0]}"}
     if declared:
         return declared[0], {}
@@ -87,7 +98,7 @@ def _priority_for_dimension(dimension: str) -> float:
     return 0.5
 
 
-def _build_rule(cluster, units, artifacts, *, bootstrap_only: bool) -> tuple[CognitiveRule, bool]:
+async def _build_rule(cluster, units, artifacts, *, bootstrap_only: bool) -> tuple[CognitiveRule, bool]:
     cluster_units = [units[unit_id] for unit_id in cluster.member_ids if unit_id in units]
     declared = []
     observed = []
@@ -97,9 +108,25 @@ def _build_rule(cluster, units, artifacts, *, bootstrap_only: bool) -> tuple[Cog
         elif item.stance == "observed_pattern" and item.text not in observed:
             observed.append(item.text)
 
-    resolved_rule, extra = _resolved_text(declared, observed)
+    resolved_rule, extra = await _resolved_text(declared, observed)
     evidence = _evidence_from_units(cluster_units, artifacts)
     avg_conf = round(sum(item.confidence for item in cluster_units) / max(len(cluster_units), 1), 4)
+
+    # LLM 润色：将 cluster 多条证据综合为一条精炼的认知规则
+    if USE_LLM and resolved_rule and len(cluster_units) >= 2:
+        evidence_snippets = "\n".join(u.text[:100] for u in cluster_units[:4])
+        polished = await call_text_llm(
+            "你是认知建模专家。将下面的认知规则和支撑证据综合为一条精炼的主用户认知规则。"
+            "要求：一句话概括核心认知，保留具体判断标准，不要空泛。只输出规则文本。",
+            f"当前规则: {resolved_rule}\n证据:\n{evidence_snippets}",
+            max_tokens=150,
+            temperature=0.2,
+        )
+        if polished:
+            extra["original_rule"] = resolved_rule
+            extra["polished_by"] = "llm"
+            resolved_rule = polished
+
     rule = CognitiveRule(
         rule_id=f"rule_{uuid.uuid4().hex[:10]}",
         dimension=cluster.dimension,
@@ -200,7 +227,7 @@ def _candidates_to_rules(candidates: list[dict[str, Any]]) -> list[CognitiveRule
     return rules
 
 
-def synthesize_profile(job: ImportJob) -> CognitiveProfile:
+async def synthesize_profile(job: ImportJob) -> CognitiveProfile:
     artifacts = _artifact_map(load_artifacts(job))
     units = _unit_map(job)
     clusters = load_clusters(job)
@@ -211,7 +238,7 @@ def synthesize_profile(job: ImportJob) -> CognitiveProfile:
     section_rules: dict[str, list[CognitiveRule]] = defaultdict(list)
 
     for cluster in clusters:
-        rule, is_stable = _build_rule(cluster, units, artifacts, bootstrap_only=job.bootstrap_only)
+        rule, is_stable = await _build_rule(cluster, units, artifacts, bootstrap_only=job.bootstrap_only)
         if cluster.dimension == "identity":
             if is_stable:
                 identity_rules.append(rule)
